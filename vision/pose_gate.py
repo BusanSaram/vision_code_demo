@@ -10,8 +10,8 @@ from pathlib import Path
 FILE_NAME = "bridge_state.json"
 ACTIVE = "ACTIVE"
 # Bridge writes its state at least every 0.5 s; vision trusts the file only if it is at most 1.0 s old.
-WRITE_EVERY_S = 0.5
-MAX_AGE_S = 1.0
+WRITE_EVERY_S = 0.5  # bridge writes its state at least every 0.5 s
+MAX_AGE_S = 1.0  # older than 1.0 s = bridge not alive -> poses OFF
 
 
 # Used by: bridge/guided_bridge_uart.py (state_file.update(br.state) after every tick).
@@ -34,7 +34,7 @@ class BridgeStateWriter:
 
         tmp = self.path.with_suffix(".tmp")
         try:
-            tmp.write_text(json.dumps({"state": state, "mono": now, "pid": os.getpid()}), encoding="utf-8")
+            tmp.write_text(json.dumps({"state": state, "mono": now, "pid": os.getpid()}), encoding="utf-8")  # write state + time
             os.replace(tmp, self.path)
         except OSError as e:
             self.error = repr(e)
@@ -64,7 +64,7 @@ class PoseGate:
     # Poses ON only if the file exists, is fresh and says ACTIVE; anything else -> OFF (fail closed).
     # --pose-gate always (bench mode for lab pose tests) skips this; switch back before flying.
     def check(self, now: float | None = None) -> GateStatus:
-        if self.mode == "always":
+        if self.mode == "always":  # bench mode for lab pose tests
             return GateStatus(True, "pose gate off (--pose-gate always)")
         if now == None:
             now = self.clock()
@@ -74,15 +74,15 @@ class PoseGate:
             state = data["state"]
             written = float(data["mono"])
         except FileNotFoundError:
-            return GateStatus(False, "bridge not running (no bridge_state.json)")
+            return GateStatus(False, "bridge not running (no bridge_state.json)")  # no file -> OFF
         except (OSError, ValueError, KeyError, TypeError):
             return GateStatus(False, "bridge_state.json unreadable")
 
         age = now - written
         if not 0.0 <= age <= self.max_age_s:
-            return GateStatus(False, f"bridge state stale ({age:.1f} s)")
+            return GateStatus(False, f"bridge state stale ({age:.1f} s)")  # old file -> OFF
 
         if state != ACTIVE:
-            return GateStatus(False, f"bridge {state} (not GUIDED-active)")
+            return GateStatus(False, f"bridge {state} (not GUIDED-active)")  # not ACTIVE (e.g. LOITER) -> OFF
 
-        return GateStatus(True, "bridge ACTIVE (GUIDED)")
+        return GateStatus(True, "bridge ACTIVE (GUIDED)")  # only case with poses ON

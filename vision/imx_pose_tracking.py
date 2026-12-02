@@ -181,7 +181,7 @@ def selection_meta(result, status):
 
 # TIDR 12-6: reads PoseGate; when poses switch ON/OFF the selection session is reset.
 def pose_gate_step(pose_gate, prev, pipeline, no_person, log):
-    new = pose_gate.check()
+    new = pose_gate.check()  # ON or OFF right now
 
     if prev == None:
         log(f"POSE GATE {'ON' if new.enabled else 'OFF'} at start: {new.reason}")
@@ -190,11 +190,11 @@ def pose_gate_step(pose_gate, prev, pipeline, no_person, log):
     if new.enabled == prev.enabled:
         return new, False
 
-    pipeline.reset_session()
+    pipeline.reset_session()  # gate changed: clear target and pose timers
     no_person.reset()
     log(f"POSE GATE {'ON' if new.enabled else 'OFF'}: {new.reason} -> session reset "
         "(selector SEARCHING, target cleared, pose holds cleared)")
-    return new, True
+    return new, True  # new.enabled becomes poses_enabled for update_new()
 
 
 def main():

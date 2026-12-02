@@ -91,40 +91,40 @@ class GuidedControlBridge:
     # Called by: bridge/guided_bridge_uart.py for each new follow_shadow.jsonl line.
     # command_from_record (bridge/mavlink/shadow_bridge.py) reads fwd / yaw / land / selection state.
     def submit_record(self, rec, now):
-        cmd, sel, result_t = command_from_record(rec)
+        cmd, sel, result_t = command_from_record(rec)  # fwd / yaw / land / selection state from vision
         self.last_ai_t = now
         self.last_tid = getattr(cmd, "target_id", None)
-        self._observe_vision_land(cmd, sel, result_t, now)
+        self._observe_vision_land(cmd, sel, result_t, now)  # is this a new LAND request? (5-1)
         if self.state == "ACTIVE":
             if self.land_latched:
                 cmd, sel = FollowCommand(FollowState.LAND_REQUESTED, "AI LAND in progress", 0.0, 0.0, True, True,
                                          self.last_tid, stage="operator"), SelectionState.LAND_REQUESTED
             # ACTIVE only: the command goes to the MAVLink adapter, sent on the next tick after the Safety Gate.
-            self.adapter.submit(cmd, result_t, sel)
+            self.adapter.submit(cmd, result_t, sel)  # hand the command to the adapter
 
     # TIDR 5-1: accept a LAND request only if land just turned on, the bridge is ACTIVE,
     # the record is from this GUIDED session and there is a target.
     def _observe_vision_land(self, cmd, sel, result_t, now):
-        is_land = sel is SelectionState.LAND_REQUESTED or getattr(cmd, "land", False) is True
-        prev, self._vision_land = self._vision_land, is_land
-        if not is_land or prev is not False:
+        is_land = sel is SelectionState.LAND_REQUESTED or getattr(cmd, "land", False) is True  # does vision ask to land?
+        prev, self._vision_land = self._vision_land, is_land  # remember last value to see the change
+        if not is_land or prev is not False:  # only the change False -> True counts
             if is_land and prev is None:
                 self.on_event(now, "vision LAND state already present at bridge start: stale, ignored")
             return
         fresh = (isinstance(result_t, (int, float)) and not isinstance(result_t, bool) and self.session_t is not None
                  and result_t > self.session_t)
-        if self.state != "ACTIVE" or not fresh or self.land_request is not None:
+        if self.state != "ACTIVE" or not fresh or self.land_request is not None:  # must be ACTIVE, new, no request yet
             self.on_event(now, f"vision LAND request ignored (state {self.state}, "
                                f"{'new' if fresh else 'not from the current session'})")
             return
         why = getattr(cmd, "reason", "") if not isinstance(cmd, dict) else cmd.get("reason", "")
-        if not self.no_person_land and getattr(cmd, "target_id", None) is None:
+        if not self.no_person_land and getattr(cmd, "target_id", None) is None:  # no target -> ignored on the drone
             self.on_event(now, f"no-person LAND request ({why}, no target) ignored on this bridge: no LAND sent, "
                                "zero velocity (hover in GUIDED); only the target's DOUBLE_BICEPS lands")
             return
         # Request accepted: _service_land_request() sends it on the next tick.
         self.land_request = {"t": now, "result_t": result_t, "why": why, "attempts": 0, "last_send": None}
-        self.land_latched = True
+        self.land_latched = True  # from now on only zero velocity is sent
         self.on_event(now, f"VISION LAND request ({why}) in the authorized GUIDED session -> LAND to the FC")
 
     # Called for every message from the FC (registered in self.lock.listeners).
@@ -138,8 +138,8 @@ class GuidedControlBridge:
         elif k == "HEARTBEAT" and m.autopilot == mav.MAV_AUTOPILOT_ARDUPILOTMEGA:
             armed = bool(m.base_mode & mav.MAV_MODE_FLAG_SAFETY_ARMED)
             # FC heartbeat says LAND -> request done, no more sends.
-            if self.land_request is not None and m.custom_mode == COPTER_LAND:
-                self.ai_landing, self.land_request = True, None
+            if self.land_request is not None and m.custom_mode == COPTER_LAND:  # FC heartbeat shows LAND
+                self.ai_landing, self.land_request = True, None  # request done -> stop sending
                 self.on_event(now, "FC is in LAND (AI LAND request accepted)")
             elif self.ai_landing and not armed:
                 self.ai_landing = False
@@ -152,7 +152,7 @@ class GuidedControlBridge:
     # MAVLink COMMAND_LONG DO_SET_MODE with custom mode 9 = LAND.
     def _land_frame(self):
         msg = mav.MAVLink_command_long_message(FC_SYSID, FC_COMPID, mav.MAV_CMD_DO_SET_MODE, 0,
-                                               mav.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, COPTER_LAND, 0, 0, 0, 0, 0)
+                                               mav.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, COPTER_LAND, 0, 0, 0, 0, 0)  # DO_SET_MODE(LAND = 9)
         data = msg.pack(self._land_packer)
         self._land_packer.seq = (self._land_packer.seq + 1) % 256
         return data
@@ -166,7 +166,7 @@ class GuidedControlBridge:
             self.on_event(now, f"LAND request dropped: bridge {self.state} ({self.reason})")
             return
         # Not confirmed within 2.0 s -> give up, log AI LAND FAILED; the drone holds zero velocity, pilot lands.
-        if now - lr["t"] > LAND_REQUEST_MAX_AGE_S:
+        if now - lr["t"] > LAND_REQUEST_MAX_AGE_S:  # more than 2.0 s
             self.land_request = None
             self.on_event(now, f"LAND request expired after {lr['attempts']} attempts without FC LAND: AI LAND FAILED, "
                                "holding zero velocity in GUIDED - the pilot must land / take over by RC")
@@ -174,9 +174,9 @@ class GuidedControlBridge:
         # Checked every 0.1 s tick; sends now if never sent, else again after 0.5 s, at most 3 times.
         # lock.write() = through the TX lock (7-1), then UART to the FC.
         if lr["attempts"] < LAND_MAX_ATTEMPTS and (lr["last_send"] is None or now - lr["last_send"] >= LAND_RETRY_S):
-            lr["attempts"] += 1
-            lr["last_send"] = now
-            self.lock.write(self._land_frame())
+            lr["attempts"] += 1  # count this try (max 3)
+            lr["last_send"] = now  # next try 0.5 s after this
+            self.lock.write(self._land_frame())  # build LAND -> TX lock -> UART -> FC
             self.on_event(now, f"LAND command (DO_SET_MODE LAND) attempt {lr['attempts']}/{LAND_MAX_ATTEMPTS}")
 
     def _connected(self):
@@ -187,12 +187,12 @@ class GuidedControlBridge:
         if not self._connected():
             fails.append("LINK_DOWN")
         lk = self.lock
-        if lk.fc_heartbeat_t is None or now - lk.fc_heartbeat_t > FC_HEARTBEAT_MAX_AGE_S:
+        if lk.fc_heartbeat_t is None or now - lk.fc_heartbeat_t > FC_HEARTBEAT_MAX_AGE_S:  # no FC heartbeat for 1.5 s
             # TIDR 6-8: no FC heartbeat for 1.5 s -> AI control cannot start.
             fails.append("FC_HEARTBEAT_STALE")
-        if lk.fc_armed is not True:
+        if lk.fc_armed is not True:  # must be armed
             fails.append("NOT_ARMED")
-        if lk.fc_mode != COPTER_GUIDED:
+        if lk.fc_mode != COPTER_GUIDED:  # must be GUIDED
             # TIDR 12-6: AI control cannot start unless the FC is in GUIDED.
             fails.append("NOT_GUIDED")
         nav = self.adapter.vehicle.nav_health(now, self.adapter.nav_timeout_s)
@@ -213,13 +213,13 @@ class GuidedControlBridge:
             self._cancel_entry(now, "FC heartbeat / link lost")
             return
 
-        mode = lk.fc_mode
+        mode = lk.fc_mode  # mode from the latest FC heartbeat
         # TIDR 12-6: only a live switch by the pilot from another mode INTO GUIDED (while armed) counts.
         switched_into_guided = ((mode == COPTER_GUIDED) & (self._prev_mode != None)
-                                & (self._prev_mode != COPTER_GUIDED))
+                                & (self._prev_mode != COPTER_GUIDED))  # was NOT GUIDED before -> a real switch
         if switched_into_guided:
-            if lk.fc_armed == True:
-                self.guided_entry = now
+            if lk.fc_armed == True:  # and armed
+                self.guided_entry = now  # switch seen -> try to become ACTIVE
                 self.on_event(now, f"PILOT switched to GUIDED (from mode {self._prev_mode}): AI authorization "
                                    "pending until every precondition holds")
             else:
@@ -228,7 +228,7 @@ class GuidedControlBridge:
             self._cancel_entry(now, "mode left GUIDED")
         if lk.fc_armed != True:
             self._cancel_entry(now, "vehicle disarmed")
-        self._prev_mode = mode
+        self._prev_mode = mode  # remember for the next tick
 
     def _cancel_entry(self, now, why):
         if self.guided_entry is not None:
@@ -237,7 +237,7 @@ class GuidedControlBridge:
 
     # TIDR 12-6: becomes ACTIVE only after that switch and when every precondition holds.
     def _try_activate(self, now):
-        fails = self.preconditions(now)
+        fails = self.preconditions(now)  # link, heartbeat, armed, GUIDED, EKF, fresh AI
         if fails:
             if not self.rejections or self.rejections[-1][2] != fails:
                 self.rejections.append((round(now, 3), "GUIDED entry", fails))
@@ -297,11 +297,11 @@ class GuidedControlBridge:
             return "UART_FAILURE"
         if lk.fc_heartbeat_t == None:
             return "FC_HEARTBEAT_STALE"
-        if now - lk.fc_heartbeat_t > HEARTBEAT_LOSS_S:
+        if now - lk.fc_heartbeat_t > HEARTBEAT_LOSS_S:  # FC silent for 2.0 s
             return "FC_HEARTBEAT_STALE"
         if lk.fc_armed != True:
             return "FC_DISARMED"
-        if lk.fc_mode != COPTER_GUIDED:
+        if lk.fc_mode != COPTER_GUIDED:  # pilot switched away from GUIDED
             # TIDR 6-6: the pilot left GUIDED -> next tick (<= 0.1 s) the adapter is disabled, follow commands stop.
             return "MODE_LEFT_GUIDED"
 

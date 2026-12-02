@@ -145,16 +145,16 @@ class ImxTrackingPipeline:
     # poses_enabled comes from the pose gate (12-6).
     # Output used by: follow_shadow.on_new_result() -> imx500_follow_adapter -> follow controller.
     def update_new(self, detections: PoseDetections, frame, now: float, poses_enabled: bool = True) -> PipelineResult:
-        tracked, validated = self.primary.update(detections, frame, now)
-        track_to_detection = match_tracks_to_detections(tracked, detections)
+        tracked, validated = self.primary.update(detections, frame, now)  # BoT-SORT IDs, then TrackValidator states
+        track_to_detection = match_tracks_to_detections(tracked, detections)  # which keypoints belong to which ID
 
         pose_states, activations = {}, {}
         # TIDR 12-6: pose gate OFF -> no poses are classified and the hold timers are reset.
         if not poses_enabled:
             self.stabilizers.reset()
-            validated_for_poses = ()
+            validated_for_poses = ()  # gate OFF: no person gets a pose
         else:
-            validated_for_poses = validated
+            validated_for_poses = validated  # gate ON: check every track
         for v in validated_for_poses:
             # Only CONFIRMED tracks (9-3) can give pose commands.
             if v.state is not TrackState.CONFIRMED:
@@ -164,10 +164,10 @@ class ImxTrackingPipeline:
             # 12-2 / 12-3: classify_pose() in core/coco_pose_recognizer.py;
             # 12-5: the 1.5 s hold timer in core/pose_command_stabilizer.py.
             raw_pose = BodyPose.NONE if index is None else classify_pose(detections.keypoints[index])
-            state = self.stabilizers.update(track_id, raw_pose, now)
+            state = self.stabilizers.update(track_id, raw_pose, now)  # 1.5 s hold timer for this ID (12-5)
             pose_states[track_id] = state
             if state.newly_activated:
-                activations[track_id] = state.active
+                activations[track_id] = state.active  # pose finished its hold on THIS result
         self.stabilizers.prune(pose_states)
 
         # Target Selector step (core/target_selector.py), through _select() below.
@@ -226,14 +226,14 @@ class ImxTrackingPipeline:
     # Called by: update_new() every result. target_lost_time = 2.0, set in vision/imx_pose_tracking.py.
     def _select(self, activations: dict[int, BodyPose], now: float | None = None,
                 tracked: list[TrackedPerson] | None = None) -> SelectorResult:
-        target_id = self.selector.target_id
+        target_id = self.selector.target_id  # who we are following (None if nobody)
         # TIDR 11-1 / 11-3: alive = validator still remembers it AND it was seen within target_lost_time (2.0 s).
-        target_alive = target_id is not None and self.primary.validator.is_tracked(target_id)
+        target_alive = target_id is not None and self.primary.validator.is_tracked(target_id)  # validator still remembers the ID (2.0 s rule)
         if target_alive and self.target_lost_time is not None and now is not None:
-            seen_now = tracked is not None and any(p.track_id == target_id for p in tracked)
-            if not seen_now and self._target_seen_at is not None and now - self._target_seen_at > self.target_lost_time:
-                target_alive = False
-        return self.selector.update(activations, target_alive)
+            seen_now = tracked is not None and any(p.track_id == target_id for p in tracked)  # is the target in THIS result?
+            if not seen_now and self._target_seen_at is not None and now - self._target_seen_at > self.target_lost_time:  # gone longer than 2.0 s
+                target_alive = False  # -> TargetSelector gives TARGET_LOST (11-1)
+        return self.selector.update(activations, target_alive)  # Target Selector decides the state
 
     def _update_target_observation(self, target_id, tracked, now: float) -> None:
         if target_id is None:

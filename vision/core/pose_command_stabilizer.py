@@ -30,7 +30,7 @@ class PoseCommandStabilizer:
         none_grace_time: float = NONE_GRACE_TIME,
         time_fn=time.monotonic,
     ):
-        self._hold_time = hold_time
+        self._hold_time = hold_time  # 1.5 s, from HOLD_TIME
         self._none_grace_frames = none_grace_frames
         self._none_grace_time = none_grace_time
         self._time_fn = time_fn
@@ -46,8 +46,8 @@ class PoseCommandStabilizer:
 
     # A different pose -> new candidate, timer restarts from now.
     def _reset(self, candidate: BodyPose, now: float) -> None:
-        self._candidate = candidate
-        self._candidate_since = now
+        self._candidate = candidate  # new pose to time
+        self._candidate_since = now  # timer restarts now
         self._last_match_time = now
         self._none_streak = 0
         self._active = BodyPose.NONE
@@ -57,31 +57,31 @@ class PoseCommandStabilizer:
         now = now if now is not None else self._time_fn()
         in_grace = False
 
-        if raw_pose is BodyPose.NONE and self._candidate is not BodyPose.NONE:
+        if raw_pose is BodyPose.NONE and self._candidate is not BodyPose.NONE:  # pose briefly lost (bad frame?)
             self._none_streak += 1
             if (
                 self._none_streak <= self._none_grace_frames
                 and now - self._last_match_time <= self._none_grace_time
             ):
-                in_grace = True
+                in_grace = True  # <= 2 results and 0.2 s: keep the timer
             else:
-                self._reset(BodyPose.NONE, now)
-        elif raw_pose is not self._candidate:
-            self._reset(raw_pose, now)
+                self._reset(BodyPose.NONE, now)  # lost too long: timer reset
+        elif raw_pose is not self._candidate:  # a different pose ...
+            self._reset(raw_pose, now)  # ... timer restarts
         elif raw_pose is not BodyPose.NONE:
             self._last_match_time = now
             self._none_streak = 0
 
-        held_for = 0.0 if self._candidate is BodyPose.NONE else now - self._candidate_since
+        held_for = 0.0 if self._candidate is BodyPose.NONE else now - self._candidate_since  # how long it has been held
 
         newly_activated = False
         if (
             raw_pose is self._candidate
             and self._candidate is not BodyPose.NONE
             and self._active is BodyPose.NONE
-            and held_for >= self._hold_time
+            and held_for >= self._hold_time  # held 1.5 s?
         ):
-            self._active = self._candidate
+            self._active = self._candidate  # the pose now counts as a command
             # Held for 1.5 s -> the command fires once; holding longer does not fire it again.
             # Output used by: the pipeline -> activations -> TargetSelector.update().
             newly_activated = True

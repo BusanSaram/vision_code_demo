@@ -53,12 +53,12 @@ class TrackValidator:
         time_fn=time.time,
         debug: bool = False,
     ):
-        self._confirmation_time = confirmation_time
-        self._lost_grace_time = lost_grace_time
+        self._confirmation_time = confirmation_time  # 0.5 s, from CONFIRMATION_TIME
+        self._lost_grace_time = lost_grace_time  # 2.0 s, from LOST_GRACE_TIME
         self._time_fn = time_fn
         self._debug = debug
         self._start_time: float | None = None
-        self._records: dict[int, _TrackRecord] = {}
+        self._records: dict[int, _TrackRecord] = {}  # one small record per track ID (state + times)
         self._stats = _Stats()
 
     # Called by: TrackerVariant.update() in core/imx500_tracking_pipeline.py, about 7 times per second.
@@ -68,13 +68,13 @@ class TrackValidator:
         if self._start_time is None:
             self._start_time = now
 
-        current_ids = {p.track_id for p in tracked_people}
+        current_ids = {p.track_id for p in tracked_people}  # IDs BoT-SORT sees in this result
 
-        for track_id in list(self._records.keys()):
+        for track_id in list(self._records.keys()):  # first: IDs we know but did NOT see now
             if track_id in current_ids:
                 continue
             record = self._records[track_id]
-            if record.state is TrackState.CANDIDATE:
+            if record.state is TrackState.CANDIDATE:  # never confirmed -> forget at once
                 duration = now - record.candidate_since
                 self._stats.candidates_rejected += 1
                 self._log("CANDIDATE LOST BEFORE CONFIRMATION", track_id, now, duration)
@@ -91,22 +91,22 @@ class TrackValidator:
                     del self._records[track_id]
 
         validated = []
-        for person in tracked_people:
+        for person in tracked_people:  # then: every ID seen in this result
             self._stats.all_ids.add(person.track_id)
             record = self._records.get(person.track_id)
 
             if record is None:
-                record = _TrackRecord(state=TrackState.CANDIDATE, candidate_since=now, last_seen=now)
+                record = _TrackRecord(state=TrackState.CANDIDATE, candidate_since=now, last_seen=now)  # new ID -> CANDIDATE, start its timer
                 self._records[person.track_id] = record
                 self._stats.candidates_created += 1
                 self._log("CANDIDATE CREATED", person.track_id, now, 0.0)
 
             elif record.state is TrackState.CANDIDATE:
                 record.last_seen = now
-                elapsed = now - record.candidate_since
+                elapsed = now - record.candidate_since  # how long it has been seen
                 # CANDIDATE seen for 0.5 s -> CONFIRMED (a CANDIDATE that disappears is deleted at once).
                 if elapsed >= self._confirmation_time:
-                    record.state = TrackState.CONFIRMED
+                    record.state = TrackState.CONFIRMED  # 0.5 s reached -> trusted
                     self._stats.confirmed_count += 1
                     self._stats.ever_confirmed.add(person.track_id)
                     self._log("TRACK CONFIRMED", person.track_id, now, elapsed)
@@ -120,13 +120,13 @@ class TrackValidator:
                     self._log("CONFIRMED TRACK RECOVERED", person.track_id, now, missing_duration)
                 record.last_seen = now
 
-            validated.append(ValidatedTrack(tracked_person=person, state=record.state))
+            validated.append(ValidatedTrack(tracked_person=person, state=record.state))  # same ID, now with a state
 
         return validated
 
     # Called by: ImxTrackingPipeline._select() in core/imx500_tracking_pipeline.py, every result.
     def is_tracked(self, track_id: int) -> bool:
-        return track_id in self._records
+        return track_id in self._records  # True until the 2.0 s expiry
 
     def _log(self, event: str, track_id: int, now: float, duration: float) -> None:
         if not self._debug:

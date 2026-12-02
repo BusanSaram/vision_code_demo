@@ -146,9 +146,9 @@ class MavlinkAdapter:
 
     # TIDR 6-8: our companion HEARTBEAT (ONBOARD_CONTROLLER), at most once per OWN_HEARTBEAT_PERIOD_S.
     def _send_own_heartbeat(self, now: float) -> None:
-        if self._own_heartbeat_t is not None and now - self._own_heartbeat_t < OWN_HEARTBEAT_PERIOD_S:
+        if self._own_heartbeat_t is not None and now - self._own_heartbeat_t < OWN_HEARTBEAT_PERIOD_S:  # sent less than 1.0 s ago -> wait
             return
-        self._own_heartbeat_t = now
+        self._own_heartbeat_t = now  # remember when we sent it
         self._write(self._mav.heartbeat_encode(mav.MAV_TYPE_ONBOARD_CONTROLLER, mav.MAV_AUTOPILOT_INVALID, 0, 0,
                                                mav.MAV_STATE_ACTIVE))
 

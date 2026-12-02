@@ -36,24 +36,24 @@ POSE_TO_COMMAND = {
 ARM_KEYPOINTS = (LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_ELBOW, RIGHT_ELBOW, LEFT_WRIST, RIGHT_WRIST)
 
 # ONE_ARM_UP (TIDR 12-1): one arm straight and clearly up, the other arm down.
-ARM_UP_MIN_WRIST_ABOVE_SHOULDER = 0.9
-ARM_UP_MIN_ELEVATION = 45.0
-ARM_UP_MIN_ELBOW_ANGLE = 130.0
-ARM_DOWN_MIN_WRIST_BELOW_SHOULDER = 0.3
+ARM_UP_MIN_WRIST_ABOVE_SHOULDER = 0.9  # wrist at least 0.9 shoulder-widths above the shoulder
+ARM_UP_MIN_ELEVATION = 45.0  # shoulder->wrist at least 45 deg up
+ARM_UP_MIN_ELBOW_ANGLE = 130.0  # raised arm mostly straight
+ARM_DOWN_MIN_WRIST_BELOW_SHOULDER = 0.3  # other arm: wrist below the shoulder
 
 # TIDR 12-2 T-pose: both arms straight (elbow >= 140 deg), level (within 25 deg), wrists out >= 0.8 S.
-T_POSE_MIN_ELBOW_ANGLE = 140.0
-T_POSE_MAX_ARM_TILT = 25.0
-T_POSE_MIN_WRIST_OUTWARD = 0.8
+T_POSE_MIN_ELBOW_ANGLE = 140.0  # arm nearly straight (180 = fully straight)
+T_POSE_MAX_ARM_TILT = 25.0  # arm within 25 deg of horizontal
+T_POSE_MIN_WRIST_OUTWARD = 0.8  # wrist out to the side by 0.8 shoulder-widths
 
 # TIDR 12-3 double-biceps: elbows bent 45-120 deg, upper arms out to the side, forearms pointing up.
 # T-pose needs elbow >= 140 and double-biceps <= 120, so the two can never be confused.
-DOUBLE_BICEPS_MIN_ELBOW_ANGLE = 45.0
-DOUBLE_BICEPS_MAX_ELBOW_ANGLE = 120.0
-DOUBLE_BICEPS_MIN_UPPER_ARM_ELEVATION = -30.0
-DOUBLE_BICEPS_MAX_UPPER_ARM_ELEVATION = 50.0
-DOUBLE_BICEPS_MIN_ELBOW_OUTWARD = 0.3
-DOUBLE_BICEPS_MIN_FOREARM_ELEVATION = 45.0
+DOUBLE_BICEPS_MIN_ELBOW_ANGLE = 45.0  # elbow clearly bent ...
+DOUBLE_BICEPS_MAX_ELBOW_ANGLE = 120.0  # ... between 45 and 120 deg
+DOUBLE_BICEPS_MIN_UPPER_ARM_ELEVATION = -30.0  # upper arm out to the side, not hanging down ...
+DOUBLE_BICEPS_MAX_UPPER_ARM_ELEVATION = 50.0  # ... between -30 and +50 deg
+DOUBLE_BICEPS_MIN_ELBOW_OUTWARD = 0.3  # elbow out from the shoulder
+DOUBLE_BICEPS_MIN_FOREARM_ELEVATION = 45.0  # forearm pointing up
 
 
 @dataclass
@@ -102,24 +102,24 @@ def is_arm_down(arm: Arm, scale: float) -> bool:
 
 # Uses the T_POSE_* constants above; classify_pose() checks it for BOTH arms.
 def is_t_pose_arm(arm: Arm, scale: float) -> bool:
-    wrist_outward = (arm.wrist[0] - arm.shoulder[0]) * arm.outward
+    wrist_outward = (arm.wrist[0] - arm.shoulder[0]) * arm.outward  # how far the wrist is out to the side
     return (
-        joint_angle(arm.shoulder, arm.elbow, arm.wrist) >= T_POSE_MIN_ELBOW_ANGLE
-        and abs(elevation(arm.shoulder, arm.wrist)) <= T_POSE_MAX_ARM_TILT
-        and wrist_outward >= T_POSE_MIN_WRIST_OUTWARD * scale
+        joint_angle(arm.shoulder, arm.elbow, arm.wrist) >= T_POSE_MIN_ELBOW_ANGLE  # straight arm
+        and abs(elevation(arm.shoulder, arm.wrist)) <= T_POSE_MAX_ARM_TILT  # level arm
+        and wrist_outward >= T_POSE_MIN_WRIST_OUTWARD * scale  # arm out to the side
     )
 
 
 # Uses the DOUBLE_BICEPS_* constants above; classify_pose() checks it for BOTH arms.
 def is_double_biceps_arm(arm: Arm, scale: float) -> bool:
-    elbow_angle = joint_angle(arm.shoulder, arm.elbow, arm.wrist)
-    upper_arm_elevation = elevation(arm.shoulder, arm.elbow)
+    elbow_angle = joint_angle(arm.shoulder, arm.elbow, arm.wrist)  # bend at the elbow
+    upper_arm_elevation = elevation(arm.shoulder, arm.elbow)  # upper-arm angle
     elbow_outward = (arm.elbow[0] - arm.shoulder[0]) * arm.outward
     return (
-        DOUBLE_BICEPS_MIN_ELBOW_ANGLE <= elbow_angle <= DOUBLE_BICEPS_MAX_ELBOW_ANGLE
+        DOUBLE_BICEPS_MIN_ELBOW_ANGLE <= elbow_angle <= DOUBLE_BICEPS_MAX_ELBOW_ANGLE  # bent 45-120 deg
         and DOUBLE_BICEPS_MIN_UPPER_ARM_ELEVATION <= upper_arm_elevation <= DOUBLE_BICEPS_MAX_UPPER_ARM_ELEVATION
         and elbow_outward >= DOUBLE_BICEPS_MIN_ELBOW_OUTWARD * scale
-        and elevation(arm.elbow, arm.wrist) >= DOUBLE_BICEPS_MIN_FOREARM_ELEVATION
+        and elevation(arm.elbow, arm.wrist) >= DOUBLE_BICEPS_MIN_FOREARM_ELEVATION  # forearm up
     )
 
 
@@ -129,14 +129,14 @@ def is_double_biceps_arm(arm: Arm, scale: float) -> bool:
 # REQ 12-7: the three poses (ONE_ARM_UP, T_POSE, DOUBLE_BICEPS) are decided here.
 def classify_pose(keypoints, min_conf: float = KEYPOINT_CONF_THRESHOLD) -> BodyPose:
     keypoints = validate_keypoints(keypoints)
-    if not reliable_mask(keypoints, min_conf)[list(ARM_KEYPOINTS)].all():
+    if not reliable_mask(keypoints, min_conf)[list(ARM_KEYPOINTS)].all():  # any of the 6 arm points unsure ...
         return BodyPose.NONE
 
     def px(i):
         return (float(keypoints[i, 0]), float(keypoints[i, 1]))
 
     left_shoulder, right_shoulder = px(LEFT_SHOULDER), px(RIGHT_SHOULDER)
-    scale = distance(left_shoulder, right_shoulder)
+    scale = distance(left_shoulder, right_shoulder)  # S = shoulder width, so 3 m and 5 m use the same rules
     if scale <= 0:
         return BodyPose.NONE
 
@@ -148,14 +148,14 @@ def classify_pose(keypoints, min_conf: float = KEYPOINT_CONF_THRESHOLD) -> BodyP
 
     matches = []
 
-    if all(is_t_pose_arm(arm, scale) for arm in arms):
+    if all(is_t_pose_arm(arm, scale) for arm in arms):  # BOTH arms must pass
         matches.append(BodyPose.T_POSE)
 
-    if all(is_double_biceps_arm(arm, scale) for arm in arms):
+    if all(is_double_biceps_arm(arm, scale) for arm in arms):  # BOTH arms must pass
         matches.append(BodyPose.DOUBLE_BICEPS)
 
     a, b = arms
-    if (is_arm_raised(a, scale) and is_arm_down(b, scale)) or (is_arm_raised(b, scale) and is_arm_down(a, scale)):
+    if (is_arm_raised(a, scale) and is_arm_down(b, scale)) or (is_arm_raised(b, scale) and is_arm_down(a, scale)):  # one arm up AND the other down
         matches.append(BodyPose.ONE_ARM_UP)
 
-    return matches[0] if len(matches) == 1 else BodyPose.NONE
+    return matches[0] if len(matches) == 1 else BodyPose.NONE  # exactly one match, else NONE

@@ -16,12 +16,12 @@ COPTER_GUIDED = 4
 FRAME = mav.MAV_FRAME_BODY_OFFSET_NED
 TYPE_MASK = 1479
 # TIDR 4-1 / 10-3: second, independent limit: vx must be 0..1.5 m/s and |yaw rate| <= 30 deg/s.
-MAX_VX = 1.50
-MAX_YAW_RATE = math.radians(30.0)
+MAX_VX = 1.50  # forward limit
+MAX_YAW_RATE = math.radians(30.0)  # yaw limit
 EPS = 1e-6
 # TIDR 6-8: FC heartbeat older than 1.5 s = stale.
-FC_HEARTBEAT_MAX_AGE_S = 1.5
-MIN_HEARTBEAT_GAP_S = 0.5
+FC_HEARTBEAT_MAX_AGE_S = 1.5  # FC stale after 1.5 s
+MIN_HEARTBEAT_GAP_S = 0.5  # our heartbeat at most every 0.5 s
 MAX_INTERVAL_REQUESTS = 60
 STREAM_REQUESTS = {
     mav.MAVLINK_MSG_ID_EKF_STATUS_REPORT: 500000,
@@ -34,8 +34,8 @@ STREAM_REQUESTS = {
 }
 ALLOWED_HEARTBEAT = (mav.MAV_TYPE_ONBOARD_CONTROLLER, mav.MAV_AUTOPILOT_INVALID, 0, 0, mav.MAV_STATE_ACTIVE)
 # ArduPilot Copter mode numbers: 4 = GUIDED, 9 = LAND.
-COPTER_LAND = 9
-MAX_LAND_REQUESTS = 5
+COPTER_LAND = 9  # ArduPilot LAND mode number
+MAX_LAND_REQUESTS = 5  # LAND sent at most 5 times
 ALLOWED_LAND_REQUEST = (FC_SYSID, FC_COMPID, mav.MAV_CMD_DO_SET_MODE, 0,
                         float(mav.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED), float(COPTER_LAND), 0.0, 0.0, 0.0, 0.0, 0.0)
 
@@ -100,9 +100,9 @@ class GuidedFlightTxLock:
             if (m.get_type() == "HEARTBEAT" and (m.get_srcSystem(), m.get_srcComponent()) == (FC_SYSID, FC_COMPID)
                     and m.autopilot == mav.MAV_AUTOPILOT_ARDUPILOTMEGA):
                 # Every FC HEARTBEAT updates this time and the mode / armed state (used by 6-8, 6-6, 12-6).
-                self.fc_heartbeat_t = now
-                self.fc_armed = bool(m.base_mode & mav.MAV_MODE_FLAG_SAFETY_ARMED)
-                self.fc_mode = m.custom_mode
+                self.fc_heartbeat_t = now  # FC heartbeat time
+                self.fc_armed = bool(m.base_mode & mav.MAV_MODE_FLAG_SAFETY_ARMED)  # armed?
+                self.fc_mode = m.custom_mode  # flight mode (4 = GUIDED)
             for cb in self.listeners:
                 cb(m, now)
         return data
@@ -112,17 +112,17 @@ class GuidedFlightTxLock:
         if self.fc_heartbeat_t == None:
             return False
         heartbeat_age = now - self.fc_heartbeat_t
-        heartbeat_fresh = 0.0 <= heartbeat_age <= FC_HEARTBEAT_MAX_AGE_S
-        return heartbeat_fresh & (self.fc_armed == True) & (self.fc_mode == COPTER_GUIDED)
+        heartbeat_fresh = 0.0 <= heartbeat_age <= FC_HEARTBEAT_MAX_AGE_S  # heard from the FC within 1.5 s
+        return heartbeat_fresh & (self.fc_armed == True) & (self.fc_mode == COPTER_GUIDED)  # fresh AND armed AND GUIDED
 
     # Every byte the bridge sends comes through here: refused -> counted, never sent; allowed -> UART.
     # Called by: the supervisor (LAND request) and the MAVLink adapter (velocity, heartbeat, stream requests).
     def write(self, data):
         now = self._clock()
-        reason, kind, m = self._check(bytes(data), now)
+        reason, kind, m = self._check(bytes(data), now)  # check against the 4 rules
 
         if reason is not None:
-            self.blocked[reason] += 1
+            self.blocked[reason] += 1  # refused: count it ...
             self.blocked_types[kind] += 1
             if self.on_blocked is not None:
                 self.on_blocked(now, kind, reason, describe(data))
@@ -138,7 +138,7 @@ class GuidedFlightTxLock:
         elif m.vx != 0.0 or m.yaw_rate != 0.0:
             self.passed_spt_nonzero += 1
         self.passed[kind] += 1
-        self._inner.write(bytes(data))
+        self._inner.write(bytes(data))  # allowed: out to the UART
 
     def _check(self, data, now):
         p = mav.MAVLink(None)
@@ -154,7 +154,7 @@ class GuidedFlightTxLock:
             return "trailing or extra bytes", kind, m
         if data[0] != 0xFD or data[2] != 0:
             return "not an unsigned MAVLink2 frame", kind, m
-        if (m.get_srcSystem(), m.get_srcComponent()) != (PI_SYSID, PI_COMPID):
+        if (m.get_srcSystem(), m.get_srcComponent()) != (PI_SYSID, PI_COMPID):  # must come from the Pi
             return "wrong source id", kind, m
 
         # Rule 1: only our exact companion HEARTBEAT, at most one per 0.5 s.
@@ -169,11 +169,11 @@ class GuidedFlightTxLock:
         if kind == "COMMAND_LONG" and m.command == mav.MAV_CMD_DO_SET_MODE:
             got = (m.target_system, m.target_component, m.command, m.confirmation, m.param1, m.param2, m.param3,
                    m.param4, m.param5, m.param6, m.param7)
-            if got != ALLOWED_LAND_REQUEST:
+            if got != ALLOWED_LAND_REQUEST:  # must be EXACTLY the LAND message
                 return "DO_SET_MODE other than the exact LAND request", kind, m
-            if self.land_requests >= MAX_LAND_REQUESTS:
+            if self.land_requests >= MAX_LAND_REQUESTS:  # max 5
                 return "LAND request cap reached", kind, m
-            if not self._land_permitted():
+            if not self._land_permitted():  # only a valid AI LAND request of this session
                 return "LAND request without a valid AI LAND request of the authorized session", kind, m
             if not self.fc_flight_ready(now):
                 return "LAND request while FC not fresh+ARMED+GUIDED", kind, m
@@ -186,7 +186,7 @@ class GuidedFlightTxLock:
                   and (m.param3, m.param4, m.param5, m.param6, m.param7) == (0.0,) * 5
                   and STREAM_REQUESTS.get(int(m.param1)) == m.param2 and m.param1 == int(m.param1))
             if not ok:
-                return "COMMAND_LONG not an allowlisted stream request", kind, m
+                return "COMMAND_LONG not an allowlisted stream request", kind, m  # ARM / TAKEOFF end up here: refused
             if self.interval_requests >= MAX_INTERVAL_REQUESTS:
                 return "interval request cap reached", kind, m
             return None, kind, m
@@ -202,23 +202,23 @@ class GuidedFlightTxLock:
                 return "SPT target/frame/type_mask not allowed", kind, m
 
             other_fields = (m.x, m.y, m.z, m.vy, m.vz, m.afx, m.afy, m.afz, m.yaw)
-            if any(v != 0.0 for v in other_fields):
+            if any(v != 0.0 for v in other_fields):  # no sideways / up-down / position
                 return "SPT field outside forward+yaw-rate", kind, m
 
             # TIDR 4-1 / 10-3: refuses vx below 0 (backward) or above 1.5 m/s, and yaw above 30 deg/s.
-            vx_ok = 0.0 <= m.vx <= MAX_VX + EPS
-            yaw_ok = abs(m.yaw_rate) <= MAX_YAW_RATE + EPS
+            vx_ok = 0.0 <= m.vx <= MAX_VX + EPS  # 0 <= forward <= 1.5 m/s
+            yaw_ok = abs(m.yaw_rate) <= MAX_YAW_RATE + EPS  # |yaw| <= 30 deg/s
             if not (vx_ok & yaw_ok):
                 return "SPT velocity/yaw-rate out of range", kind, m
 
-            if not self._movement_permitted():
+            if not self._movement_permitted():  # supervisor must be ACTIVE
                 return "SPT while supervisor not ACTIVE/STOPPING", kind, m
             if not self.fc_flight_ready(now):
                 return "SPT while FC not fresh+ARMED+GUIDED", kind, m
             return None, kind, m
 
         # TIDR 7-1: everything else is refused.
-        return "message type not allowed", kind, m
+        return "message type not allowed", kind, m  # anything else: refused
 
     def close(self):
         self._inner.close()

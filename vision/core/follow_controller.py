@@ -56,11 +56,11 @@ class FollowParams:
     max_forward_accel: float = 0.5
 
     # |centre error| <= 0.08 counts as centred -> no turn, so the drone does not shake left and right.
-    yaw_deadband: float = 0.08
+    yaw_deadband: float = 0.08  # |err| <= 0.08 = centred, no turn
     yaw_gain_dps: float = 30.0
     max_yaw_rate_dps: float = 20.0
     # TIDR 10-1: yaw rate may change by at most 40 deg/s each second (smooth turn; not in the PDP).
-    max_yaw_accel_dps2: float = 40.0
+    max_yaw_accel_dps2: float = 40.0  # yaw changes at most 40 deg/s per second
 
     command_timeout_s: float = 0.3
 
@@ -121,7 +121,7 @@ def _clamp(value: float, low: float, high: float) -> float:
 
 # Builds a zero-speed command (hold=True); land=True only for the target's land request (5-1).
 def _stop(state: FollowState, reason: str, target_id, land: bool = False, **extra) -> FollowCommand:
-    return FollowCommand(state, reason, 0.0, 0.0, True, land, target_id, **extra)
+    return FollowCommand(state, reason, 0.0, 0.0, True, land, target_id, **extra)  # forward 0, yaw 0, hold=True
 
 
 VISIBILITY_FAILURES = ("head not visible", "shoulders not visible", "hips not visible", "legs not visible",
@@ -395,35 +395,35 @@ class FollowController:
         if self._last_motion_time == None:
             dt = 0.0
         else:
-            dt = max(0.0, now - self._last_motion_time)
+            dt = max(0.0, now - self._last_motion_time)  # time since the last result
         self._last_motion_time = now
 
         # TIDR 10-1: yaw target = 45 x err, clamped to +-30 deg/s; changes by at most 40 deg/s each second.
         if abs(err) <= p.yaw_deadband:
             yaw_target = 0.0
         else:
-            yaw_target = _clamp(p.yaw_gain_dps * err, -p.max_yaw_rate_dps, p.max_yaw_rate_dps)
+            yaw_target = _clamp(p.yaw_gain_dps * err, -p.max_yaw_rate_dps, p.max_yaw_rate_dps)  # 45 x err, max +-30 deg/s
 
-        max_yaw_change = p.max_yaw_accel_dps2 * dt
-        self._yaw = self._yaw + _clamp(yaw_target - self._yaw, -max_yaw_change, max_yaw_change)
+        max_yaw_change = p.max_yaw_accel_dps2 * dt  # 40 deg/s per second x dt
+        self._yaw = self._yaw + _clamp(yaw_target - self._yaw, -max_yaw_change, max_yaw_change)  # move toward the target smoothly
 
-        stop_at = p.target_box_height_low
-        start_below = p.target_box_height_low - p.start_forward_hysteresis
+        stop_at = p.target_box_height_low  # 0.62
+        start_below = p.target_box_height_low - p.start_forward_hysteresis  # 0.62 - 0.02 = 0.60
         # TIDR 10-2 hysteresis: while moving, keep going until h reaches 0.62; when stopped, start only below 0.60.
         if self._moving:
-            self._moving = h < stop_at
+            self._moving = h < stop_at  # moving: keep going while h < 0.62
         else:
-            self._moving = h < start_below
+            self._moving = h < start_below  # stopped: start only when h < 0.60
 
         if self._moving:
             # TIDR 10-2: 5.0 x (0.62 - h), at most 1.5 m/s.
-            v_target = min(p.max_forward_mps, p.forward_gain * (stop_at - h))
+            v_target = min(p.max_forward_mps, p.forward_gain * (stop_at - h))  # 5.0 x (0.62 - h), max 1.5 m/s
         else:
-            v_target = 0.0
+            v_target = 0.0  # not moving -> 0
 
-        speed_up_limit = self._forward + p.max_forward_accel * dt
+        speed_up_limit = self._forward + p.max_forward_accel * dt  # may speed up by 0.5 m/s per second
         # TIDR 10-3: never below 0 (never backward). Speeds up by at most 0.5 m/s each second, slows down at once.
-        self._forward = max(0.0, min(v_target, speed_up_limit))
+        self._forward = max(0.0, min(v_target, speed_up_limit))  # max(0.0, ...) = never backward
 
         if self._moving:
             state, reason = FollowState.ACTIVE, "following"

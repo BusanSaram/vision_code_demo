@@ -42,18 +42,18 @@ def _number(value):
 def map_velocity(forward_mps, yaw_rate_dps) -> VelocityTarget | None:
     forward = _number(forward_mps)
     yaw = _number(yaw_rate_dps)
-    if (forward == None) | (yaw == None):
+    if (forward == None) | (yaw == None):  # not a number -> caller sends zero
         return None
 
     # Forward below 0 -> 0 (never backward), above 1.5 -> 1.5; yaw clamped to +-30 deg/s.
     if forward < 0.0:
-        forward = 0.0
+        forward = 0.0  # below 0 -> 0 (never backward)
     elif forward > MAX_FORWARD_MPS:
-        forward = MAX_FORWARD_MPS
+        forward = MAX_FORWARD_MPS  # above 1.5 -> 1.5
 
     if yaw < -MAX_YAW_RATE_DPS:
-        yaw = -MAX_YAW_RATE_DPS
+        yaw = -MAX_YAW_RATE_DPS  # below -30 -> -30
     elif yaw > MAX_YAW_RATE_DPS:
-        yaw = MAX_YAW_RATE_DPS
+        yaw = MAX_YAW_RATE_DPS  # above +30 -> +30
 
-    return VelocityTarget(forward, 0.0, 0.0, math.radians(yaw))
+    return VelocityTarget(forward, 0.0, 0.0, math.radians(yaw))  # only forward and yaw; sideways and up/down always 0
