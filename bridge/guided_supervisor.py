@@ -193,6 +193,7 @@ class GuidedControlBridge:
         if lk.fc_armed is not True:
             fails.append("NOT_ARMED")
         if lk.fc_mode != COPTER_GUIDED:
+            # TIDR 12-6: AI control cannot start unless the FC is in GUIDED.
             fails.append("NOT_GUIDED")
         nav = self.adapter.vehicle.nav_health(now, self.adapter.nav_timeout_s)
         if not nav.ok:

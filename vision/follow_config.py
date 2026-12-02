@@ -8,6 +8,7 @@ from follow_controller import FollowParams
 # TIDR 10-2 / 10-3: h = box height / frame height. Stop forward at 0.62, start again only below 0.60.
 TARGET_BOX_HEIGHT = 0.62
 START_FORWARD_BELOW = 0.60
+# TIDR 10-3: above 0.64 = 'too close' label only; still never backward.
 NO_FORWARD_ABOVE = 0.64
 
 # TIDR 10-2: forward speed = 5.0 x (0.62 - h), at most 1.5 m/s, speeding up by at most 0.5 m/s each second.

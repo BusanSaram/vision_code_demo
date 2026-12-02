@@ -69,6 +69,7 @@ def _ai(br, now, ai_rec, fails):
 def row(br, now, ai_rec=None, tick=None, elapsed=0.0):
     lk, tm = br.lock, br.telemetry
     fails = br.preconditions(now)
+    # TIDR 6-8: HB column of the live view: OK = FC heartbeat fresh, -- = stale (> 1.5 s).
     hb = "--" if "FC_HEARTBEAT_STALE" in fails else "OK"
     arm = "?" if lk.fc_armed is None else ("YES" if lk.fc_armed else "NO")
     mode = "?" if lk.fc_mode is None else MODE_NAMES.get(lk.fc_mode, f"MODE{lk.fc_mode}")

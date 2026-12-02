@@ -47,6 +47,7 @@ class PiFollowController(FollowController):
             self._invalidate()
             return _stop(FollowState.LAND_REQUESTED, "landing requested by target", inp.target_id,
                          land=True, stage="selection")
+        # TIDR 12-2 / 10-4: no target (released by T-pose, or lost) -> stop command; the drone hovers.
         if (inp.selection_state != SelectionState.FOLLOWING) | (inp.target_id == None):
             self._reset_target(None)
             return _stop(FollowState.INACTIVE, "no target selected", None, stage="selection")

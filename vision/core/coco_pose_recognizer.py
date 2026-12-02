@@ -86,6 +86,7 @@ def height_above(a, b) -> float:
     return b[1] - a[1]
 
 
+# TIDR 12-1: one arm up = straight, wrist well above the shoulder, at least 45 deg up (ARM_UP_* above).
 def is_arm_raised(arm: Arm, scale: float) -> bool:
     return (
         joint_angle(arm.shoulder, arm.elbow, arm.wrist) >= ARM_UP_MIN_ELBOW_ANGLE
@@ -125,6 +126,7 @@ def is_double_biceps_arm(arm: Arm, scale: float) -> bool:
 # Uses only shoulders, elbows and wrists. If none or more than one pose matches -> NONE (refuse to guess).
 # Called by: ImxTrackingPipeline.update_new() for each CONFIRMED track, every result.
 # Output used by: the stabilizer (must be held 1.5 s before it counts).
+# REQ 12-7: the three poses (ONE_ARM_UP, T_POSE, DOUBLE_BICEPS) are decided here.
 def classify_pose(keypoints, min_conf: float = KEYPOINT_CONF_THRESHOLD) -> BodyPose:
     keypoints = validate_keypoints(keypoints)
     if not reliable_mask(keypoints, min_conf)[list(ARM_KEYPOINTS)].all():

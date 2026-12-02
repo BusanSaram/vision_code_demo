@@ -32,6 +32,7 @@ class SelectorResult:
 class TargetSelector:
     def __init__(self):
         self._state = SelectionState.SEARCHING
+        # TIDR 9-2: only one target ID variable exists, so two targets at once are impossible.
         self._target_id: int | None = None
 
     @property
@@ -46,6 +47,7 @@ class TargetSelector:
     # Called by: ImxTrackingPipeline._select() in core/imx500_tracking_pipeline.py, every result.
     # Output (state, target_id) used by: the follow controller input (inp.selection_state) and the bridge Safety Gate.
     def update(self, activations: dict[int, BodyPose], target_alive: bool) -> SelectorResult:
+        # TIDR 13-1: only SEARCHING can select a target; _update_following() has no code that selects anyone.
         if self._state is SelectionState.SEARCHING:
             return self._update_searching(activations)
         if self._state is SelectionState.FOLLOWING:

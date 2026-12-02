@@ -205,6 +205,7 @@ class GuidedFlightTxLock:
             if any(v != 0.0 for v in other_fields):
                 return "SPT field outside forward+yaw-rate", kind, m
 
+            # TIDR 4-1 / 10-3: refuses vx below 0 (backward) or above 1.5 m/s, and yaw above 30 deg/s.
             vx_ok = 0.0 <= m.vx <= MAX_VX + EPS
             yaw_ok = abs(m.yaw_rate) <= MAX_YAW_RATE + EPS
             if not (vx_ok & yaw_ok):

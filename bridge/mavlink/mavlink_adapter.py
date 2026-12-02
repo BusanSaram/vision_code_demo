@@ -144,6 +144,7 @@ class MavlinkAdapter:
             0.0, 0.0, 0.0, target.vx, target.vy, target.vz, 0.0, 0.0, 0.0, 0.0, target.yaw_rate)
         self._write(msg)
 
+    # TIDR 6-8: our companion HEARTBEAT (ONBOARD_CONTROLLER), at most once per OWN_HEARTBEAT_PERIOD_S.
     def _send_own_heartbeat(self, now: float) -> None:
         if self._own_heartbeat_t is not None and now - self._own_heartbeat_t < OWN_HEARTBEAT_PERIOD_S:
             return

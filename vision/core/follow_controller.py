@@ -59,6 +59,7 @@ class FollowParams:
     yaw_deadband: float = 0.08
     yaw_gain_dps: float = 30.0
     max_yaw_rate_dps: float = 20.0
+    # TIDR 10-1: yaw rate may change by at most 40 deg/s each second (smooth turn; not in the PDP).
     max_yaw_accel_dps2: float = 40.0
 
     command_timeout_s: float = 0.3
@@ -290,6 +291,8 @@ class FollowController:
         self._invalidate()
         return _stop(state, reason, self._target_id, **extra)
 
+    # Core version of the checks. On the drone PiFollowController._decide() (vision/pi_follow_controller.py)
+    # replaces it with the same target / box checks.
     def _decide(self, inp: FollowInput) -> FollowCommand:
         p = self.params
         if inp.selection_state is SelectionState.LAND_REQUESTED:
@@ -302,6 +305,7 @@ class FollowController:
         if inp.target_id != self._target_id:
             self._reset_target(inp.target_id)
 
+        # TIDR 11-2 (core version): target not in the latest result -> HOLD, forward 0 and yaw 0.
         if not inp.target_observed:
             return self._hold(FollowState.HOLD_TARGET_LOST, "target not in latest result", stage="data")
         if inp.result_timestamp is None or inp.now - inp.result_timestamp > p.max_result_age_s:

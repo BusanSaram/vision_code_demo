@@ -52,6 +52,7 @@ class PoseCommandStabilizer:
         self._none_streak = 0
         self._active = BodyPose.NONE
 
+    # TIDR 12-5: called every result with this track's raw pose; returns how long it has been held.
     def update(self, raw_pose: BodyPose, now: float | None = None) -> StabilizerState:
         now = now if now is not None else self._time_fn()
         in_grace = False
