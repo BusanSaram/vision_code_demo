@@ -1,0 +1,17 @@
+[Unit]
+# GUIDED bridge via mavlink-router: sends velocity targets only after the pilot switches the ARMED FC INTO GUIDED
+# and every precondition holds (same supervisor / lock / limits as ~/guided_live). Live table: ~/guided_live
+Description=Drone GUIDED bridge (guided_bridge_uart.py --via-router --live)
+After=drone-router.service
+Wants=drone-router.service
+
+[Service]
+User=pi
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/pi/drone_active_project/bridge/guided_service.sh
+# SIGTERM: the bridge sends 1 s of zero velocity first if it was ACTIVE
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

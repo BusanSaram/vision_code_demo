@@ -1,0 +1,13 @@
+[Unit]
+# STM32 UART -> Mission Planner (UDP 14550, Wi-Fi) and the GUIDED bridge (UDP 127.0.0.1:14551)
+Description=Drone mavlink-router (STM32 UART 921600 -> UDP 14550 / 14551)
+After=network.target
+
+[Service]
+User=pi
+ExecStart=/home/pi/src/mavlink-router/build/src/mavlink-routerd -c /home/pi/drone_active_project/deploy/mavlink-router.conf
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

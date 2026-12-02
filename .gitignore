@@ -1,0 +1,76 @@
+# drone_active_project - reviewed ALLOW-LIST (Phase 6, 2026-11-10).
+# Everything is ignored unless re-included below. The "never tracked" block at the end comes last on purpose:
+# for git the last matching rule wins, so it overrides the broad !*.py / !*.sh / !*.md re-includes.
+*
+!*/
+
+# --- documentation and environment records
+!.gitignore
+!*.md
+!requirements-pi.txt
+!constraints.txt
+!docs/env/pip_freeze_*.txt
+
+# --- source code and scripts
+!*.py
+!*.sh
+
+# --- boot services and mavlink-router config (deploy/README.md)
+!deploy/*.service
+!deploy/*.conf
+
+# --- reference data
+!archive/calibration/distance_calibration_*.json
+
+# --- IMX500 model (see docs/MODEL.md)
+!model/dnnParams.xml
+!model/packerOut.zip
+!model/pack/network.rpk
+
+# --- test fixtures, read by the tests at exactly these paths (see docs/PROVENANCE.md)
+!tests/fixtures/live17c_20261027_175344/follow_shadow.jsonl
+
+# ===================== never tracked (keep this block last) =====================
+# virtual environments, caches, tool state (machine UUID in .ultra_cfg)
+.venv-track/
+.venv*/
+.ultra_cfg/
+__pycache__/
+*.py[cod]
+
+# historical backups and session copies - they contain .py files that !*.py would otherwise re-include
+backup_before_*/
+*_backup*/
+*backup_*/
+bench_session_backup_*/
+ai_comm_session_*/
+*_dev/
+
+# logs and run outputs written by the tools
+*_logs/
+*_logs_*/
+bench_live_logs_*/
+cdr_runs/
+track_run/
+run/
+*.log
+*.out
+*.pid
+*_current.txt
+
+# temporary / editor files
+*.tmp
+*.swp
+*~
+
+# credentials and machine-specific secrets
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+.netrc
+*credential*
+*secret*
+*token*
