@@ -76,6 +76,7 @@ class MavlinkAdapter:
             return True
 
 
+    # Called by: GuidedControlBridge.tick() (bridge/guided_supervisor.py) every 0.1 s.
     def tick(self, now: float) -> TickRecord:
         if self._boot_t is None:
             self._boot_t = now
@@ -91,6 +92,7 @@ class MavlinkAdapter:
                 sample=sample, command_max_age_s=self.command_max_age_s,
                 heartbeat_timeout_s=self.heartbeat_timeout_s))
             decision = self._watchdog(now, decision)
+        # TIDR 6-8: sends our HEARTBEAT when 1.0 s has passed since the last one.
         self._send_own_heartbeat(now)
         if decision.action is not Action.BLOCK:
             target = decision.target if decision.action is Action.SEND else command_mapper.ZERO

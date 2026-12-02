@@ -82,6 +82,7 @@ class PoseCommandStabilizer:
         ):
             self._active = self._candidate
             # Held for 1.5 s -> the command fires once; holding longer does not fire it again.
+            # Output used by: the pipeline -> activations -> TargetSelector.update().
             newly_activated = True
 
         return StabilizerState(
@@ -94,6 +95,7 @@ class PoseCommandStabilizer:
         )
 
 
+# Created by ImxTrackingPipeline (self.stabilizers); update() is called for each CONFIRMED track every result.
 class TrackPoseStabilizers:
     def __init__(
         self,
@@ -119,6 +121,7 @@ class TrackPoseStabilizers:
     def update(self, track_id: int, raw_pose: BodyPose, now: float | None = None) -> StabilizerState:
         stabilizer = self._stabilizers.get(track_id)
         if stabilizer is None:
+            # One stabilizer per new track ID, with HOLD_TIME (1.5 s).
             stabilizer = PoseCommandStabilizer(
                 hold_time=self._hold_time,
                 none_grace_frames=self._none_grace_frames,

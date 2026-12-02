@@ -33,6 +33,7 @@ STREAM_REQUESTS = {
     mav.MAVLINK_MSG_ID_GLOBAL_POSITION_INT: 1000000,
 }
 ALLOWED_HEARTBEAT = (mav.MAV_TYPE_ONBOARD_CONTROLLER, mav.MAV_AUTOPILOT_INVALID, 0, 0, mav.MAV_STATE_ACTIVE)
+# ArduPilot Copter mode numbers: 4 = GUIDED, 9 = LAND.
 COPTER_LAND = 9
 MAX_LAND_REQUESTS = 5
 ALLOWED_LAND_REQUEST = (FC_SYSID, FC_COMPID, mav.MAV_CMD_DO_SET_MODE, 0,
@@ -98,6 +99,7 @@ class GuidedFlightTxLock:
                 continue
             if (m.get_type() == "HEARTBEAT" and (m.get_srcSystem(), m.get_srcComponent()) == (FC_SYSID, FC_COMPID)
                     and m.autopilot == mav.MAV_AUTOPILOT_ARDUPILOTMEGA):
+                # Every FC HEARTBEAT updates this time and the mode / armed state (used by 6-8, 6-6, 12-6).
                 self.fc_heartbeat_t = now
                 self.fc_armed = bool(m.base_mode & mav.MAV_MODE_FLAG_SAFETY_ARMED)
                 self.fc_mode = m.custom_mode
@@ -114,6 +116,7 @@ class GuidedFlightTxLock:
         return heartbeat_fresh & (self.fc_armed == True) & (self.fc_mode == COPTER_GUIDED)
 
     # Every byte the bridge sends comes through here: refused -> counted, never sent; allowed -> UART.
+    # Called by: the supervisor (LAND request) and the MAVLink adapter (velocity, heartbeat, stream requests).
     def write(self, data):
         now = self._clock()
         reason, kind, m = self._check(bytes(data), now)

@@ -152,6 +152,7 @@ def pct(values, q):
 def create_pi_shadow(log_path, max_mb, frame_size, metadata, params=PI_FOLLOW_PARAMS):
     shadow = ShadowFollower(JsonlWriter(log_path, max_bytes=int(max_mb * 1024 * 1024)), frame_size[0], frame_size[1],
                             params=params, metadata={**metadata, "controller": "PiFollowController"})
+    # The follow controller used on the drone: PiFollowController + PI_FOLLOW_PARAMS (vision/follow_config.py).
     shadow.controller = PiFollowController(params)
     return shadow
 
@@ -160,6 +161,7 @@ def follow_output(pipeline, shadow, now_proc, new):
     if not shadow.enabled:
         return {"state": "SHADOW_DISABLED", "stage": "shadow", "reason": str(shadow.error), "fwd": 0.0,
                 "yaw": 0.0, "hold": True, "land": False, "target_id": None}
+    # New result -> follow controller runs; the command is written to follow_shadow.jsonl for the bridge.
     cmd = shadow.on_new_result(pipeline, now_proc) if new else shadow.on_tick(now_proc)
     cmd = cmd or shadow.last_command
     return None if cmd is None else command_record(cmd, shadow.controller)
@@ -209,6 +211,7 @@ def main():
                          "bridge_state.json); always: poses always on (bench / demo without a bridge)")
     args = ap.parse_args()
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
+    # TIDR 12-6: reads track_run/bridge_state.json written by the bridge (BridgeStateWriter in vision/pose_gate.py).
     pose_gate = PoseGate(out, args.pose_gate)
     events = open(out / "updates.jsonl", "a", buffering=1)
 

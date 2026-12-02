@@ -25,6 +25,7 @@ ANKLE_MAX_FROM_BOTTOM = 0.15
 
 
 # All drone values in one object, handed to PiFollowController (and shown on the viewer).
+# Used by: create_pi_shadow() in vision/imx_pose_tracking.py -> PiFollowController(params) -> p in _control().
 PI_FOLLOW_PARAMS = replace(
     FollowParams(),
     target_box_height_low=TARGET_BOX_HEIGHT,

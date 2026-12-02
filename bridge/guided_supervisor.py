@@ -46,6 +46,7 @@ class GuidedControlBridge:
         self.no_person_land = no_person_land
         self.on_event = on_event or (lambda now, text: None)
         self.transport = transport
+        # Every message to the FC goes through the TX lock (bridge/flight_tx_lock.py, 7-1).
         self.lock = GuidedFlightTxLock(transport, self.movement_permitted, clock=clock, on_blocked=self._blocked,
                                        land_permitted=self.land_permitted,
                                        allow_physical=allow_physical)
@@ -58,6 +59,7 @@ class GuidedControlBridge:
                                                       mav.MAVLINK_MSG_ID_ATTITUDE,
                                                       mav.MAVLINK_MSG_ID_GLOBAL_POSITION_INT))]
         self.telemetry = FcTelemetry(self.on_event)
+        # Every message received from the FC is passed to these, including _on_fc_message below.
         self.lock.listeners += ([self.ekf_req.on_message] + [r.on_message for r in self.display_reqs]
                                 + [self.telemetry.on_message, self._on_fc_message])
         self.state, self.reason = "DISABLED", "startup"
@@ -86,6 +88,8 @@ class GuidedControlBridge:
         return (self.state == "ACTIVE" and lr is not None
                 and 0.0 <= self.clock() - lr["t"] <= LAND_REQUEST_MAX_AGE_S)
 
+    # Called by: bridge/guided_bridge_uart.py for each new follow_shadow.jsonl line.
+    # command_from_record (bridge/mavlink/shadow_bridge.py) reads fwd / yaw / land / selection state.
     def submit_record(self, rec, now):
         cmd, sel, result_t = command_from_record(rec)
         self.last_ai_t = now
@@ -95,6 +99,7 @@ class GuidedControlBridge:
             if self.land_latched:
                 cmd, sel = FollowCommand(FollowState.LAND_REQUESTED, "AI LAND in progress", 0.0, 0.0, True, True,
                                          self.last_tid, stage="operator"), SelectionState.LAND_REQUESTED
+            # ACTIVE only: the command goes to the MAVLink adapter, sent on the next tick after the Safety Gate.
             self.adapter.submit(cmd, result_t, sel)
 
     # TIDR 5-1: accept a LAND request only if land just turned on, the bridge is ACTIVE,
@@ -122,6 +127,7 @@ class GuidedControlBridge:
         self.land_latched = True
         self.on_event(now, f"VISION LAND request ({why}) in the authorized GUIDED session -> LAND to the FC")
 
+    # Called for every message from the FC (registered in self.lock.listeners).
     def _on_fc_message(self, m, now):
         if (m.get_srcSystem(), m.get_srcComponent()) != (FC_SYSID, FC_COMPID):
             return
@@ -250,12 +256,14 @@ class GuidedControlBridge:
             self._stop(now, reason)
 
     # Runs every 0.1 s: track the GUIDED switch, check faults, service LAND, then send one command.
+    # Called by: the main loop of bridge/guided_bridge_uart.py every 0.1 s.
     def tick(self, now):
         self.port.buf += self.lock.read() or b""
         self._track_guided_entry(now)
         if self.state == "DISABLED" and self.guided_entry is not None:
             self._try_activate(now)
         if self.state in ("ACTIVE", "STOPPING"):
+            # TIDR 6-6 / 6-8: left GUIDED, disarmed or FC heartbeat lost -> DISABLED at once.
             hard = self._hard_fault(now)
             if hard:
                 self.adapter.disable()
@@ -271,7 +279,9 @@ class GuidedControlBridge:
             else:
                 self.adapter.submit(FollowCommand(FollowState.HOLD_INVALID, self.reason, 0.0, 0.0, True, False,
                                                   self.last_tid, stage="operator"), now, SelectionState.FOLLOWING)
+        # TIDR 5-1: the LAND request is sent from here (checked every tick).
         self._service_land_request(now)
+        # One Safety Gate decision + send (bridge/mavlink/mavlink_adapter.py).
         rec = self.adapter.tick(now)
         if rec.fault is not None and self.state != "DISABLED":
             self._go(now, "DISABLED", f"adapter latch {rec.fault.value}")

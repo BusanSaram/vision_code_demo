@@ -99,6 +99,7 @@ def is_arm_down(arm: Arm, scale: float) -> bool:
     return height_above(arm.shoulder, arm.wrist) >= ARM_DOWN_MIN_WRIST_BELOW_SHOULDER * scale
 
 
+# Uses the T_POSE_* constants above; classify_pose() checks it for BOTH arms.
 def is_t_pose_arm(arm: Arm, scale: float) -> bool:
     wrist_outward = (arm.wrist[0] - arm.shoulder[0]) * arm.outward
     return (
@@ -108,6 +109,7 @@ def is_t_pose_arm(arm: Arm, scale: float) -> bool:
     )
 
 
+# Uses the DOUBLE_BICEPS_* constants above; classify_pose() checks it for BOTH arms.
 def is_double_biceps_arm(arm: Arm, scale: float) -> bool:
     elbow_angle = joint_angle(arm.shoulder, arm.elbow, arm.wrist)
     upper_arm_elevation = elevation(arm.shoulder, arm.elbow)
@@ -121,6 +123,8 @@ def is_double_biceps_arm(arm: Arm, scale: float) -> bool:
 
 
 # Uses only shoulders, elbows and wrists. If none or more than one pose matches -> NONE (refuse to guess).
+# Called by: ImxTrackingPipeline.update_new() for each CONFIRMED track, every result.
+# Output used by: the stabilizer (must be held 1.5 s before it counts).
 def classify_pose(keypoints, min_conf: float = KEYPOINT_CONF_THRESHOLD) -> BodyPose:
     keypoints = validate_keypoints(keypoints)
     if not reliable_mask(keypoints, min_conf)[list(ARM_KEYPOINTS)].all():

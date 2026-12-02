@@ -84,10 +84,12 @@ class TrackerVariant:
         self.use_gmc = use_gmc
         self.label = f"thr={new_track_thresh:g} buf={self.track_buffer}" + ("" if use_gmc else " gmc=off")
         self.tracker = PersonTracker(tracker_config=tracker_config, new_track_thresh=new_track_thresh)
+        # TIDR 9-3: the validator is built here with 0.5 s / 2.0 s from core/track_validator.py.
         self.validator = TrackValidator(confirmation_time=CONFIRMATION_TIME, lost_grace_time=LOST_GRACE_TIME)
         self.stats = ValidationStats()
 
     def update(self, detections: PoseDetections, frame, now: float):
+        # BoT-SORT (not ours) gives the track IDs; the validator (9-3) then decides which IDs to trust.
         tracked = self.tracker.update(detections, frame if self.use_gmc else None)
         validated = self.validator.update(tracked, now)
         self.stats.observe(validated)
@@ -139,6 +141,9 @@ class ImxTrackingPipeline:
         self._target_seen_at: float | None = None
         self._target_bbox: tuple[int, int, int, int] | None = None
 
+    # Called by: the main loop in vision/imx_pose_tracking.py once per new AI result;
+    # poses_enabled comes from the pose gate (12-6).
+    # Output used by: follow_shadow.on_new_result() -> imx500_follow_adapter -> follow controller.
     def update_new(self, detections: PoseDetections, frame, now: float, poses_enabled: bool = True) -> PipelineResult:
         tracked, validated = self.primary.update(detections, frame, now)
         track_to_detection = match_tracks_to_detections(tracked, detections)
@@ -156,6 +161,8 @@ class ImxTrackingPipeline:
                 continue
             track_id = v.tracked_person.track_id
             index = track_to_detection.get(track_id)
+            # 12-2 / 12-3: classify_pose() in core/coco_pose_recognizer.py;
+            # 12-5: the 1.5 s hold timer in core/pose_command_stabilizer.py.
             raw_pose = BodyPose.NONE if index is None else classify_pose(detections.keypoints[index])
             state = self.stabilizers.update(track_id, raw_pose, now)
             pose_states[track_id] = state
@@ -163,6 +170,7 @@ class ImxTrackingPipeline:
                 activations[track_id] = state.active
         self.stabilizers.prune(pose_states)
 
+        # Target Selector step (core/target_selector.py), through _select() below.
         selection = self._select(activations, now, tracked)
         for variant in self.comparisons:
             variant.update(detections, frame, now)
@@ -215,6 +223,7 @@ class ImxTrackingPipeline:
         self._target_seen_at = None
         self._target_bbox = None
 
+    # Called by: update_new() every result. target_lost_time = 2.0, set in vision/imx_pose_tracking.py.
     def _select(self, activations: dict[int, BodyPose], now: float | None = None,
                 tracked: list[TrackedPerson] | None = None) -> SelectorResult:
         target_id = self.selector.target_id
@@ -233,6 +242,7 @@ class ImxTrackingPipeline:
             return
         for person in tracked:
             if person.track_id == target_id:
+                # Last time the target was in a result (used by the 2.0 s check in _select).
                 self._target_seen_at = now
                 self._target_bbox = person.bbox
                 return

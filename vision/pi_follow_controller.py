@@ -35,6 +35,8 @@ def ankle_visible(bbox, keypoints) -> bool:
     return False
 
 
+# Created by create_pi_shadow() in vision/imx_pose_tracking.py with PI_FOLLOW_PARAMS;
+# replaces _decide() of core/follow_controller.py, keeps its _control().
 class PiFollowController(FollowController):
     def _decide(self, inp):
         p = self.params
@@ -105,4 +107,5 @@ class PiFollowController(FollowController):
             reason = f"revalidating {self._valid_streak}/{p.resume_valid_count}"
             return _stop(FollowState.HOLD_INVALID, reason, self._target_id, stage="revalidation", **meas)
 
+        # All checks passed -> yaw and forward speed in core/follow_controller.py _control() (10-1, 10-2, 10-3).
         return self._control(inp.now, h, err, meas)

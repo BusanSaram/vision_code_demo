@@ -34,6 +34,7 @@ class SerialTransport(Transport):
             self.ser.close()
             raise OSError(f"{port}: could not reset input buffer: {e}") from e
 
+    # Called through ReconnectingSerial.write() <- TX lock write(), only after the lock allows the message.
     def write(self, data: bytes) -> None:
         with self._lock:
             if self.closed:

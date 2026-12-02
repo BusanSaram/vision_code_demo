@@ -14,6 +14,7 @@ WRITE_EVERY_S = 0.5
 MAX_AGE_S = 1.0
 
 
+# Used by: bridge/guided_bridge_uart.py (state_file.update(br.state) after every tick).
 class BridgeStateWriter:
     def __init__(self, run_dir, clock=time.monotonic):
         self.path = Path(run_dir) / FILE_NAME
@@ -48,6 +49,7 @@ class GateStatus:
     reason: str
 
 
+# Used by: vision/imx_pose_tracking.py -> pose_gate_step() -> poses_enabled for pipeline.update_new().
 class PoseGate:
     MODES = ("bridge", "always")
 

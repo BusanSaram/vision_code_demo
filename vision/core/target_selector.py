@@ -43,6 +43,8 @@ class TargetSelector:
         return self._target_id
 
     # SEARCHING -> _update_searching, FOLLOWING -> _update_following, LAND_REQUESTED -> ignore everything.
+    # Called by: ImxTrackingPipeline._select() in core/imx500_tracking_pipeline.py, every result.
+    # Output (state, target_id) used by: the follow controller input (inp.selection_state) and the bridge Safety Gate.
     def update(self, activations: dict[int, BodyPose], target_alive: bool) -> SelectorResult:
         if self._state is SelectionState.SEARCHING:
             return self._update_searching(activations)
@@ -53,6 +55,7 @@ class TargetSelector:
     def reset(self) -> None:
         self._clear()
 
+    # activations come from the PoseCommandStabilizer (12-5); ONE_ARM_UP is defined in core/coco_pose_recognizer.py.
     def _update_searching(self, activations) -> SelectorResult:
         raised = sorted(tid for tid, pose in activations.items() if pose is BodyPose.ONE_ARM_UP)
         # TIDR 12-1 / 13-1: exactly one person finished ONE_ARM_UP -> that person is the target (only while SEARCHING).

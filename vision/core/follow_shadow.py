@@ -33,6 +33,7 @@ def body_record(metrics) -> dict | None:
 def command_record(cmd, controller) -> dict:
     return {
         "state": cmd.state.value, "stage": cmd.stage, "reason": cmd.reason,
+        # The bridge reads fwd / yaw / land from this record (command_from_record in bridge/mavlink/shadow_bridge.py).
         "fwd": round(cmd.forward_mps, 4), "yaw": round(cmd.yaw_rate_dps, 3), "hold": cmd.hold, "land": cmd.land,
         "target_id": cmd.target_id, "h_norm": _round(cmd.box_height, 4), "cx_err": _round(cmd.center_error, 4),
         "diag": list(cmd.diagnostics), "ind": list(cmd.indicators),
@@ -145,6 +146,7 @@ class ShadowFollower:
         self.writer.write({"type": "meta", "schema": SCHEMA_VERSION, "wall_time": time.time(),
                            "frame": [frame_width, frame_height], "params": asdict(params), **(metadata or {})})
 
+    # Called by: follow_step() in vision/imx_pose_tracking.py for each new AI result.
     def on_new_result(self, pipeline, now: float):
         if not self.enabled:
             return None

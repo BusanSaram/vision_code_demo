@@ -3,6 +3,8 @@
 from follow_controller import FollowInput
 
 
+# Called by: ShadowFollower.on_new_result(). selection_state and target_observed come from the pipeline
+# (11-2 uses target_observed).
 def follow_input_from_pipeline(pipeline, now: float, frame_width: int, frame_height: int) -> FollowInput:
     status = pipeline.target_status(now)
     result = pipeline.last_result

@@ -79,6 +79,7 @@ def _zero(reason, land=False):
     return Decision(Action.ZERO, reason, ZERO, land)
 
 
+# Called by: MavlinkAdapter.tick() every 0.1 s. Output (BLOCK / ZERO / SEND) decides what the adapter sends.
 def decide(g: GateInput) -> Decision:
     if not g.enabled:
         return _block(Reason.DISABLED)
@@ -121,6 +122,7 @@ def decide(g: GateInput) -> Decision:
         moving_reason = Reason.DISTANCE_YAW
     else:
         return _zero(Reason.HOLD)
+    # TIDR 4-1: SEND -> limits applied in command_mapper.map_velocity().
     target = map_velocity(cmd.forward_mps, cmd.yaw_rate_dps)
     if target is None or cmd.hold is not (cmd.forward_mps == 0.0):
         return _zero(Reason.INVALID_COMMAND)

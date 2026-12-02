@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parent
 sys.path[:0] = [str(HERE), str(PROJECT / "bridge" / "mavlink"), str(PROJECT / "vision" / "core"), str(PROJECT / "vision")]
 
+# Only two file helpers come from the simulator file (Tail reads follow_shadow.jsonl as it grows).
 from guided_bridge_sim import Tail, serial_forwarder_check
 from guided_supervisor import STOP_ZERO_S, GuidedControlBridge
 from live_view import LEGEND, event_line, header_block, row, values_row
@@ -83,9 +84,12 @@ def main(argv=None):
         link = make_router_transport(a.via_router)
         where = f"VIA mavlink-router UDP {a.via_router} (the router owns the UART)"
     else:
+        # Direct UART (/dev/ttyAMA0, 921600). The drone service uses --via-router (UDP to mavlink-router) instead.
         link = ReconnectingSerial(a.port, a.baud, clock=now, on_event=ev)
         where = f"REAL UART {a.port} @ {a.baud}"
+    # GuidedControlBridge = the Guided Supervisor (bridge/guided_supervisor.py).
     br = make_bridge(link, now, on_event=ev)
+    # TIDR 12-6: writes bridge_state.json, which vision's PoseGate reads.
     state_file = BridgeStateWriter(a.run_dir, clock=now)
     state_file.update(br.state)
     ev(now(), f"STEP 18 GUIDED bridge start: {where}, state DISABLED; AI control only via "

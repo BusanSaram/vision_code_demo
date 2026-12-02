@@ -38,6 +38,7 @@ def _number(value):
     return value if math.isfinite(value) else None
 
 
+# Called by: safety_gate.decide() for a SEND. The adapter packs the result as SET_POSITION_TARGET_LOCAL_NED.
 def map_velocity(forward_mps, yaw_rate_dps) -> VelocityTarget | None:
     forward = _number(forward_mps)
     yaw = _number(yaw_rate_dps)

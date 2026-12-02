@@ -44,6 +44,8 @@ class _Stats:
 
 
 class TrackValidator:
+    # Values from: CONFIRMATION_TIME / LOST_GRACE_TIME above, passed in by TrackerVariant
+    # (core/imx500_tracking_pipeline.py) and stored as self._confirmation_time / self._lost_grace_time.
     def __init__(
         self,
         confirmation_time: float = CONFIRMATION_TIME,
@@ -59,7 +61,8 @@ class TrackValidator:
         self._records: dict[int, _TrackRecord] = {}
         self._stats = _Stats()
 
-    # Called once per AI result, right after BoT-SORT, with that result's tracks.
+    # Called by: TrackerVariant.update() in core/imx500_tracking_pipeline.py, about 7 times per second.
+    # Output used by: the pipeline (only CONFIRMED tracks get poses) and is_tracked() for 11-1 / 11-3.
     def update(self, tracked_people: list[TrackedPerson], now: float | None = None) -> list[ValidatedTrack]:
         now = now if now is not None else self._time_fn()
         if self._start_time is None:
@@ -121,7 +124,7 @@ class TrackValidator:
 
         return validated
 
-    # Used by the pipeline to ask: is the target still remembered?
+    # Called by: ImxTrackingPipeline._select() in core/imx500_tracking_pipeline.py, every result.
     def is_tracked(self, track_id: int) -> bool:
         return track_id in self._records
 

@@ -20,6 +20,8 @@ KNEES = (LEFT_KNEE, RIGHT_KNEE)
 ANKLES = (LEFT_ANKLE, RIGHT_ANKLE)
 
 
+# Class defaults. On the drone they are replaced by PI_FOLLOW_PARAMS in vision/follow_config.py
+# (yaw gain 45, max yaw 30 deg/s, max forward 1.5 m/s).
 @dataclass(frozen=True)
 class FollowParams:
     keypoint_min_conf: float = KEYPOINT_CONF_THRESHOLD
@@ -72,6 +74,7 @@ class FollowState(Enum):
     LAND_REQUESTED = "LAND_REQUESTED"
 
 
+# inp: built every result by follow_input_from_pipeline() in core/imx500_follow_adapter.py.
 @dataclass(frozen=True)
 class FollowInput:
     now: float
@@ -115,6 +118,7 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+# Builds a zero-speed command (hold=True); land=True only for the target's land request (5-1).
 def _stop(state: FollowState, reason: str, target_id, land: bool = False, **extra) -> FollowCommand:
     return FollowCommand(state, reason, 0.0, 0.0, True, land, target_id, **extra)
 
@@ -240,6 +244,8 @@ class FollowController:
         self._clear_baseline()
         self._invalidate()
 
+    # Called by: ShadowFollower.on_new_result() in core/follow_shadow.py, once per new AI result.
+    # Output (FollowCommand) -> follow_shadow.jsonl -> bridge.
     def update(self, inp: FollowInput) -> FollowCommand:
         self._last_update_time = inp.now
         self._last_command = self._decide(inp)
@@ -377,6 +383,8 @@ class FollowController:
             out.append("top edge dropped, bottom stable")
         return tuple(out)
 
+    # Called by: PiFollowController._decide() (vision/pi_follow_controller.py) after all checks pass.
+    # p = self.params = PI_FOLLOW_PARAMS on the drone.
     def _control(self, now: float, h: float, err: float, meas) -> FollowCommand:
         p = self.params
 
