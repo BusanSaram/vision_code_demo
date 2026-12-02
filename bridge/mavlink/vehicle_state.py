@@ -1,35 +1,24 @@
-"""What the adapter knows about the flight controller, from MAVLink messages it received.
-요약: FC가 보낸 HEARTBEAT(무장/모드)와 EKF_STATUS_REPORT(위치 추정 상태)를 시간과 함께 기억한다.
-
-Only messages from the configured autopilot (system id, component id) are used:
-    HEARTBEAT          autopilot ArduPilot, armed flag (base_mode MAV_MODE_FLAG_SAFETY_ARMED), Copter mode
-                       (custom_mode 4 = GUIDED)
-    EKF_STATUS_REPORT  navigation health (ardupilotmega dialect): required solution flags, no bad flags,
-                       variances below EKF_VARIANCE_LIMIT
-Every value keeps the time it was received; old values count as missing (fail closed).
-"""
+# What the bridge knows about the FC: armed, mode (from HEARTBEAT) and position-estimate health (EKF).
 
 import math
 from dataclasses import dataclass
 
 from pymavlink.dialects.v20 import ardupilotmega as mav
 
-COPTER_MODE_GUIDED = 4  # ArduCopter custom_mode number (pymavlink mavutil.mode_mapping_acm[4] == "GUIDED")
+COPTER_MODE_GUIDED = 4
 EKF_REQUIRED = (mav.EKF_ATTITUDE | mav.EKF_VELOCITY_HORIZ | mav.EKF_VELOCITY_VERT | mav.EKF_POS_HORIZ_REL
                 | mav.EKF_POS_VERT_ABS)
 EKF_BAD = mav.EKF_CONST_POS_MODE | mav.EKF_UNINITIALIZED | mav.EKF_GPS_GLITCHING
-EKF_VARIANCE_LIMIT = 0.8  # assumption: ArduPilot FS_EKF_THRESH default
+EKF_VARIANCE_LIMIT = 0.8
 
 
 @dataclass(frozen=True)
 class NavHealth:
     ok: bool
-    reason: str  # NAV_OK / NAV_MISSING / NAV_STALE / NAV_INVALID
+    reason: str
 
 
 class VehicleState:
-    """handle() each FC message; heartbeat_age(), guided(), nav_health() answer from the stored values."""
-
     def __init__(self, target_system: int = 1, target_component: int = mav.MAV_COMP_ID_AUTOPILOT1):
         self.target_system = target_system
         self.target_component = target_component
@@ -41,7 +30,6 @@ class VehicleState:
         self.ekf_variances = ()
 
     def handle(self, msg, now: float) -> bool:
-        """Use one received message; returns False if it is not from the autopilot or not used."""
         if msg.get_srcSystem() != self.target_system or msg.get_srcComponent() != self.target_component:
             return False
         kind = msg.get_type()

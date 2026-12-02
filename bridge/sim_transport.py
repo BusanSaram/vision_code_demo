@@ -1,9 +1,4 @@
-"""Simulation-only transport: TCP client to an ArduPilot SITL serial port on THIS machine (not used on the drone).
-요약: 시뮬레이터 연결용. 로컬 주소만 허용해서 실제 FC에는 닿을 수 없다.
-
-Only loopback hosts are accepted, so this cannot reach a flight controller. Same interface as the other
-transports (non-blocking read/write, close) plus `connected`. fail() closes the socket to simulate a cut link.
-"""
+# Simulator transport, not used on the drone (imported by guided_bridge_sim.py).
 
 import ipaddress
 import socket

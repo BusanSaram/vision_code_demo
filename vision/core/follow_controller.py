@@ -1,58 +1,5 @@
-"""Person-following controller: one AI measurement in -> forward speed + yaw rate out (no flight-controller I/O).
-요약: 타깃 박스 크기(거리)와 화면 중심에서 벗어난 정도로 전진 속도와 회전 속도를 계산하는 기본 컨트롤러.
-      드론에서는 이 클래스를 상속한 vision/pi_follow_controller.py(PiFollowController)를 쓴다.
-
-Role
-    ImxTrackingPipeline (TargetSelector decides WHO the target is)
-        -> FollowInput (one per NEW AI result, see imx500_follow_adapter.py)
-        -> FollowController.update()  -> FollowCommand (forward m/s >= 0, yaw rate, hold, land)
-        -> command_at(now) on other frames: the last command, or zero once it is too old
-        -> written to follow_shadow.jsonl (follow_shadow.py); the GUIDED bridge turns it into MAVLink.
-    On the drone: PiFollowController overrides _decide() (a shorter check list, see its docstring) and
-    vision/follow_config.py overrides the distance / speed / yaw values. Everything else here is used as is:
-    the data types (FollowParams, FollowInput, FollowCommand), update(), command_at() and _control().
-
-The check list below is this base class's _decide(); PiFollowController removes 3, 3b (keypoint part) and the
-size-jump part of 4, and adds its own ankle check.
-
-What it may command: FORWARD, YAW LEFT / RIGHT, HOLD. Never backward, never
-lateral, never altitude. Selection stays with TargetSelector: this module never
-selects, switches or releases a target - it only follows `target_id` while the
-selector is FOLLOWING, and only on measurements tagged with that same track ID.
-
-Per NEW AI result (deduplicated by `result_timestamp`):
-    1. Selection gate   - SEARCHING / no target -> INACTIVE; LAND_REQUESTED -> land request.
-    2. Data gate        - usable, target observed, measurement from the selected track,
-                          result fresh (age <= max_result_age_s).
-    3. Full-body check  - head, both shoulders, both hips, a knee and an ankle reliable;
-                          box not touching the image edge; keypoints span the box;
-                          upright (vertical order, torso tilt, leg/thigh vs torso length);
-                          roughly facing the camera (shoulder width vs torso length).
-    3b. Occlusion       - another detection's box covering the target box, or the lower-body
-                          keypoint confidence dropping vs the last accepted result -> HOLD with
-                          the label OCCLUSION_SUSPECTED. Unseen body parts (inside the frame) and
-                          a size jump with one box edge fixed get the same label. It is a
-                          suspicion, never reported as a confirmed occlusion.
-    4. Box-height check - confidence, h_norm = box height / frame height within
-                          [min_box_height, max_box_height], change vs the last ACCEPTED
-                          height limited by real elapsed time. A rejected size never
-                          becomes the baseline; after a rejected jump the only way back
-                          is a size close to the old baseline, a new selection, or an
-                          explicit rebaseline() - a new size is never trusted just
-                          because it stays stable.
-    5. Revalidation     - after any invalid result, resume_valid_count consecutive valid
-                          results are required before motion resumes.
-    6. Control          - yaw from horizontal center error (deadband, gain, max rate,
-                          rate limit); forward only while the box is smaller than the
-                          target band (hysteresis, gain, max speed, acceleration limit);
-                          inside or above the band forward = 0.
-Any failed gate sets forward AND yaw to 0 immediately (no decay of the last command).
-
-Conventions: forward_mps >= 0 along the body x axis; yaw_rate_dps > 0 = yaw RIGHT
-(clockwise seen from above, the sign ArduPilot uses for body yaw rate). Image x
-grows to the right, y downward. FollowParams defaults are conservative base values;
-the flown values are in vision/follow_config.py.
-"""
+# Follow Controller: target box -> forward speed and yaw rate.
+# TIDR 10-1 (yaw), 10-2 (forward), 10-3 (stop at 62 %, never backward), 11-2 (hover when target not seen).
 
 import math
 from dataclasses import dataclass
@@ -75,101 +22,87 @@ ANKLES = (LEFT_ANKLE, RIGHT_ANKLE)
 
 @dataclass(frozen=True)
 class FollowParams:
-    """Every threshold and gain of the controller. These are conservative defaults; the drone replaces the
-    distance / forward / yaw fields with vision/follow_config.py (PI_FOLLOW_PARAMS)."""
+    keypoint_min_conf: float = KEYPOINT_CONF_THRESHOLD
+    min_head_keypoints: int = 1
+    edge_margin_px: float = 2.0
+    min_keypoint_span_ratio: float = 0.7
+    max_torso_tilt_deg: float = 25.0
+    min_leg_to_torso_ratio: float = 1.2
+    min_thigh_to_torso_ratio: float = 0.5
+    min_shoulder_to_torso_ratio: float = 0.45
 
-    # --- full-body validation ---
-    keypoint_min_conf: float = KEYPOINT_CONF_THRESHOLD  # 0.5, same as gesture recognition
-    min_head_keypoints: int = 1  # of nose / eyes / ears
-    edge_margin_px: float = 2.0  # box within this of any image edge = clipped
-    min_keypoint_span_ratio: float = 0.7  # (lowest ankle - highest head point) / box height
-    max_torso_tilt_deg: float = 25.0  # hip-center -> shoulder-center vs vertical
-    min_leg_to_torso_ratio: float = 1.2  # (ankle_y - hip_y) / (hip_y - shoulder_y); standing ~1.5+
-    min_thigh_to_torso_ratio: float = 0.5  # (knee_y - hip_y) / (hip_y - shoulder_y); sitting ~0
-    min_shoulder_to_torso_ratio: float = 0.45  # shoulder width / torso length; sideways is small
+    min_confidence: float = 0.6
+    min_box_height: float = 0.25
+    max_box_height: float = 0.95
+    max_result_age_s: float = 0.3
+    max_change_rate_per_s: float = 0.6
+    change_noise_allowance: float = 0.08
+    max_change_after_gap: float = 0.3
 
-    # --- box-height measurement validation ---
-    min_confidence: float = 0.6  # detection score (IMX500 scores seen: 0.5, 0.621, 0.73, 0.816, 0.879)
-    min_box_height: float = 0.25  # h_norm below this: too far / too small to trust
-    max_box_height: float = 0.95  # h_norm above this: too close to measure
-    max_result_age_s: float = 0.3  # AI result older than this is stale (NEW results arrive ~every 0.125 s)
-    max_change_rate_per_s: float = 0.6  # allowed |h/h_ref - 1| per second of real elapsed time
-    change_noise_allowance: float = 0.08  # extra relative change allowed per comparison (box jitter)
-    max_change_after_gap: float = 0.3  # cap on allowed relative change however long the gap
+    max_other_overlap_ratio: float = 0.15
+    max_lower_body_conf_drop: float = 0.35
+    edge_shift_stable: float = 0.05
+    edge_shift_moved: float = 0.10
 
-    # --- occlusion indicators (HOLD + OCCLUSION_SUSPECTED; never reported as a confirmed occlusion) ---
-    max_other_overlap_ratio: float = 0.15  # part of the target box covered by another detection's box
-    max_lower_body_conf_drop: float = 0.35  # drop of mean knee/ankle confidence vs the last accepted result
-    edge_shift_stable: float = 0.05  # |edge shift| / reference box height counted as "edge did not move"
-    edge_shift_moved: float = 0.10  # edge shift / reference box height counted as "edge moved"
+    resume_valid_count: int = 4
 
-    # --- revalidation ---
-    resume_valid_count: int = 4  # consecutive valid NEW results (~0.5 s at 8/s) before motion
-
-    # --- forward (distance) control ---
-    target_box_height_low: float = 0.55  # band [low, high]: hold inside it
-    target_box_height_high: float = 0.70  # above it: also hold (never backward)
-    start_forward_hysteresis: float = 0.03  # start moving only below low - this; stop at low
-    forward_gain: float = 2.0  # m/s per unit of (low - h_norm)
+    target_box_height_low: float = 0.55
+    target_box_height_high: float = 0.70
+    start_forward_hysteresis: float = 0.03
+    forward_gain: float = 2.0
     max_forward_mps: float = 0.5
-    max_forward_accel: float = 0.5  # m/s^2, applied to increases only (decrease is immediate)
+    max_forward_accel: float = 0.5
 
-    # --- yaw control ---
-    yaw_deadband: float = 0.08  # normalized center error in [-1, 1]
-    yaw_gain_dps: float = 30.0  # deg/s per unit of center error
+    # |centre error| <= 0.08 counts as centred -> no turn, so the drone does not shake left and right.
+    yaw_deadband: float = 0.08
+    yaw_gain_dps: float = 30.0
     max_yaw_rate_dps: float = 20.0
     max_yaw_accel_dps2: float = 40.0
 
-    # --- communication ---
-    command_timeout_s: float = 0.3  # command_at(): no update() for this long -> HOLD
+    command_timeout_s: float = 0.3
 
 
 class FollowState(Enum):
-    INACTIVE = "INACTIVE"  # no target selected (TargetSelector SEARCHING)
-    ACTIVE = "ACTIVE"  # valid data, moving forward (yaw may also be nonzero)
-    HOLD_DISTANCE = "HOLD_DISTANCE"  # valid data, box in / above the target band: forward 0, yaw allowed
-    HOLD_INVALID = "HOLD_INVALID"  # target selected but its data is not trusted: forward 0, yaw 0
-    HOLD_TARGET_LOST = "HOLD_TARGET_LOST"  # selected target not seen in the latest result: forward 0, yaw 0
-    HOLD_TIMEOUT = "HOLD_TIMEOUT"  # controller not updated within command_timeout_s
-    LAND_REQUESTED = "LAND_REQUESTED"  # TargetSelector LAND_REQUESTED: forward 0, yaw 0, land=True
+    INACTIVE = "INACTIVE"
+    ACTIVE = "ACTIVE"
+    HOLD_DISTANCE = "HOLD_DISTANCE"
+    HOLD_INVALID = "HOLD_INVALID"
+    HOLD_TARGET_LOST = "HOLD_TARGET_LOST"
+    HOLD_TIMEOUT = "HOLD_TIMEOUT"
+    LAND_REQUESTED = "LAND_REQUESTED"
 
 
 @dataclass(frozen=True)
 class FollowInput:
-    """One AI result for the controller. Pixel coordinates in a frame_width x frame_height image."""
-
-    now: float  # controller clock (seconds) when this input is built; same clock as result_timestamp
-    result_timestamp: float | None  # time of the AI (NEW) result the data comes from (Pi: sensor timestamp)
+    now: float
+    result_timestamp: float | None
     selection_state: SelectionState
-    target_id: int | None  # TargetSelector's target
-    usable: bool  # ImxTrackingPipeline.target_status().usable
-    target_observed: bool  # target_id present among the tracks of that result
-    measurement_track_id: int | None  # track ID the bbox / keypoints below belong to
-    bbox: tuple[float, float, float, float] | None  # x1, y1, x2, y2 (raw detection box of the target)
-    confidence: float | None  # detection score of that box
-    keypoints: np.ndarray | None  # (17, 3) x, y, confidence
+    target_id: int | None
+    usable: bool
+    target_observed: bool
+    measurement_track_id: int | None
+    bbox: tuple[float, float, float, float] | None
+    confidence: float | None
+    keypoints: np.ndarray | None
     frame_width: int
     frame_height: int
-    other_boxes: tuple = ()  # x1, y1, x2, y2 of the OTHER detections in the same result (occlusion check)
+    other_boxes: tuple = ()
 
 
 @dataclass(frozen=True)
 class FollowCommand:
-    """Controller output. forward_mps >= 0 always (never backward); yaw_rate_dps > 0 = turn right."""
-
     state: FollowState
     reason: str
     forward_mps: float
     yaw_rate_dps: float
-    hold: bool  # True = no translation (forward 0). Yaw may still be nonzero in HOLD_DISTANCE.
+    hold: bool
     land: bool
     target_id: int | None
-    box_height: float | None = None  # h_norm of the measurement, for logging
-    center_error: float | None = None  # [-1, 1], + = target right of center
-    stage: str = ""  # gate that decided: selection / data / full_body / occlusion / measurement /
-    #                  revalidation / control / timeout
-    diagnostics: tuple = ()  # labels such as "OCCLUSION_SUSPECTED" (a suspicion, never a confirmation)
-    indicators: tuple = ()  # evidence behind the labels / the decision, for the log
+    box_height: float | None = None
+    center_error: float | None = None
+    stage: str = ""
+    diagnostics: tuple = ()
+    indicators: tuple = ()
 
     def __post_init__(self):
         if not (self.forward_mps >= 0.0) or not math.isfinite(self.forward_mps):
@@ -179,7 +112,6 @@ class FollowCommand:
 
 
 def _clamp(value: float, low: float, high: float) -> float:
-    # keep value between low and high
     return max(low, min(high, value))
 
 
@@ -187,20 +119,12 @@ def _stop(state: FollowState, reason: str, target_id, land: bool = False, **extr
     return FollowCommand(state, reason, 0.0, 0.0, True, land, target_id, **extra)
 
 
-# ---------- validation (pure functions) ----------
-
-# Full-body failures that come from body parts not being seen (as opposed to posture or framing).
 VISIBILITY_FAILURES = ("head not visible", "shoulders not visible", "hips not visible", "legs not visible",
                        "keypoints do not span the box")
 
 
 def body_metrics(keypoints, bbox, frame_width: int, frame_height: int,
                  params: FollowParams = FollowParams()) -> dict:
-    """Every full-body check, its measured value and the list of failed checks (in check order).
-
-    `reason` is the first failed check ("ok" if none) - exactly what validate_full_body() returns.
-    Ratios are None when the keypoints they need are not reliable.
-    """
     if keypoints is None or bbox is None:
         return {"reason": "no keypoints", "failures": ["no keypoints"]}
     kp = np.asarray(keypoints, dtype=np.float64)
@@ -269,13 +193,11 @@ def body_metrics(keypoints, bbox, frame_width: int, frame_height: int,
 
 def validate_full_body(keypoints, bbox, frame_width: int, frame_height: int,
                        params: FollowParams = FollowParams()) -> tuple[bool, str]:
-    """Is the person visible enough, upright and facing the camera for box height to mean distance?"""
     reason = body_metrics(keypoints, bbox, frame_width, frame_height, params)["reason"]
     return reason == "ok", reason
 
 
 def overlap_ratio(target, other) -> float:
-    """Part of the target box's area covered by `other` (0..1)."""
     tx1, ty1, tx2, ty2 = target
     ox1, oy1, ox2, oy2 = other
     w = min(tx2, ox2) - max(tx1, ox1)
@@ -285,19 +207,12 @@ def overlap_ratio(target, other) -> float:
 
 
 def allowed_relative_change(dt: float, params: FollowParams, after_rejected_jump: bool) -> float:
-    """Largest |h / h_ref - 1| accepted after `dt` real seconds since the last accepted measurement."""
     if after_rejected_jump:
-        return params.change_noise_allowance  # only a return to the old size is accepted
+        return params.change_noise_allowance
     return min(params.max_change_after_gap, params.max_change_rate_per_s * max(dt, 0.0) + params.change_noise_allowance)
 
 
-# ---------- controller ----------
-
 class FollowController:
-    """Stateful controller for ONE selected target. Public use: update() per new result, command_at() per frame.
-    Internal state: the current target ID, the valid-result streak, and the current forward / yaw values
-    (kept between results so the acceleration limits work)."""
-
     def __init__(self, params: FollowParams = FollowParams()):
         self.params = params
         self._target_id: int | None = None
@@ -319,23 +234,18 @@ class FollowController:
 
     @property
     def last_body_metrics(self) -> dict | None:
-        """body_metrics() of the last NEW result that reached the full-body check (for logging)."""
         return self._last_body
 
     def rebaseline(self) -> None:
-        """Operator action: drop the accepted box-height baseline so the next valid streak defines it."""
         self._clear_baseline()
         self._invalidate()
 
     def update(self, inp: FollowInput) -> FollowCommand:
-        """Process one input (call once per AI result; repeated result timestamps are not re-measured)."""
         self._last_update_time = inp.now
         self._last_command = self._decide(inp)
         return self._last_command
 
     def command_at(self, now: float) -> FollowCommand:
-        """The command valid at time `now`: the last one, or a zero (HOLD) command if update() has not been called
-        within command_timeout_s, or if the last command moves but its AI result is older than max_result_age_s."""
         if self._last_update_time is None or now - self._last_update_time > self.params.command_timeout_s:
             self._invalidate()
             return _stop(FollowState.HOLD_TIMEOUT, "no controller update within command timeout", self._target_id,
@@ -347,7 +257,6 @@ class FollowController:
             return _stop(FollowState.HOLD_INVALID, "AI result stale", self._target_id, stage="timeout")
         return cmd
 
-    # --- internals ---
 
     def _clear_baseline(self) -> None:
         self._baseline_h = None
@@ -363,8 +272,8 @@ class FollowController:
         self._last_body = None
         self._invalidate()
 
+    # Forget the current speed and yaw (used on HOLD / land) so motion restarts gently later.
     def _invalidate(self) -> None:
-        """Stop at once: forward and yaw 0, streak 0 (motion needs resume_valid_count good results again)."""
         self._valid_streak = 0
         self._forward = 0.0
         self._yaw = 0.0
@@ -385,7 +294,7 @@ class FollowController:
             self._reset_target(None)
             return _stop(FollowState.INACTIVE, "no target selected", None, stage="selection")
         if inp.target_id != self._target_id:
-            self._reset_target(inp.target_id)  # new selection: nothing carried over
+            self._reset_target(inp.target_id)
 
         if not inp.target_observed:
             return self._hold(FollowState.HOLD_TARGET_LOST, "target not in latest result", stage="data")
@@ -397,17 +306,17 @@ class FollowController:
             return self._hold(FollowState.HOLD_INVALID, "no measurement for the selected track", stage="data")
 
         if self._last_result_t is not None and inp.result_timestamp <= self._last_result_t:
-            return self._last_command  # same AI result again (e.g. REUSED frame): no new measurement
+            return self._last_command
         self._last_result_t = inp.result_timestamp
 
         bbox = tuple(float(v) for v in inp.bbox)
         x1, y1, x2, y2 = bbox
+        # h = box height as a fraction of the frame (bigger = person closer).
         h = (y2 - y1) / inp.frame_height
+        # TIDR 10-1: centre error, -1 = left edge, 0 = centre, +1 = right edge.
         err = ((x1 + x2) / 2 / inp.frame_width - 0.5) * 2
         meas = {"box_height": h, "center_error": err}
 
-        # 1. full body (unchanged checks; adds an OCCLUSION_SUSPECTED label when body parts are unseen
-        #    while the box is inside the frame - a suspicion only, the parts may simply be out of view)
         body = self._last_body = body_metrics(inp.keypoints, bbox, inp.frame_width, inp.frame_height, p)
         if body["reason"] != "ok":
             unseen = [f for f in body["failures"] if f in VISIBILITY_FAILURES]
@@ -416,7 +325,6 @@ class FollowController:
                               diagnostics=("OCCLUSION_SUSPECTED",) if suspected else (),
                               indicators=tuple(body["failures"]), **meas)
 
-        # 2. occlusion indicators on an otherwise valid body
         overlaps = [overlap_ratio(bbox, tuple(float(v) for v in o)) for o in inp.other_boxes]
         worst = max(overlaps, default=0.0)
         if worst >= p.max_other_overlap_ratio:
@@ -430,7 +338,6 @@ class FollowController:
                               indicators=(f"lower_conf {self._baseline_lower_conf:.2f}->{body['lower_conf']:.2f}",),
                               **meas)
 
-        # 3. box-height measurement
         if inp.confidence is None or inp.confidence < p.min_confidence:
             return self._hold(FollowState.HOLD_INVALID, "detection confidence low", stage="measurement", **meas)
         if not p.min_box_height <= h <= p.max_box_height:
@@ -439,7 +346,7 @@ class FollowController:
             dt = inp.result_timestamp - self._baseline_t
             change = abs(h / self._baseline_h - 1)
             if dt <= 0 or change > allowed_relative_change(dt, p, self._jump_rejected):
-                self._jump_rejected = True  # rejected size is NOT adopted as the baseline
+                self._jump_rejected = True
                 edges = self._edge_indicators(bbox)
                 one_edge = any(e in ("bottom edge rose, top stable", "top edge dropped, bottom stable") for e in edges)
                 return self._hold(FollowState.HOLD_INVALID,
@@ -457,7 +364,6 @@ class FollowController:
         return self._control(inp.now, h, err, meas)
 
     def _edge_indicators(self, bbox) -> tuple:
-        """Which box edges moved vs the last accepted box (a shrink with one edge fixed hints at occlusion)."""
         if self._baseline_bbox is None:
             return ()
         p = self.params
@@ -472,46 +378,41 @@ class FollowController:
         return tuple(out)
 
     def _control(self, now: float, h: float, err: float, meas) -> FollowCommand:
-        # h: box height as a fraction of the frame (bigger = closer)
-        # err: box centre offset, -1 left edge, 0 centre, +1 right edge
         p = self.params
 
-        # time since the last control step, 0 on the first step
         if self._last_motion_time == None:
             dt = 0.0
         else:
             dt = max(0.0, now - self._last_motion_time)
         self._last_motion_time = now
 
-        # yaw: turn toward the person, + is right
+        # TIDR 10-1: yaw target = 45 x err, clamped to +-30 deg/s; changes by at most 40 deg/s each second.
         if abs(err) <= p.yaw_deadband:
-            yaw_target = 0.0  # almost centred, do not turn
+            yaw_target = 0.0
         else:
             yaw_target = _clamp(p.yaw_gain_dps * err, -p.max_yaw_rate_dps, p.max_yaw_rate_dps)
 
-        # change the yaw rate gradually
         max_yaw_change = p.max_yaw_accel_dps2 * dt
         self._yaw = self._yaw + _clamp(yaw_target - self._yaw, -max_yaw_change, max_yaw_change)
 
-        # forward: start below 60 %, keep going until 62 %
-        stop_at = p.target_box_height_low  # 0.62
-        start_below = p.target_box_height_low - p.start_forward_hysteresis  # 0.60
+        stop_at = p.target_box_height_low
+        start_below = p.target_box_height_low - p.start_forward_hysteresis
+        # TIDR 10-2 hysteresis: while moving, keep going until h reaches 0.62; when stopped, start only below 0.60.
         if self._moving:
             self._moving = h < stop_at
         else:
             self._moving = h < start_below
 
-        # farther away = faster, up to max_forward_mps
         if self._moving:
+            # TIDR 10-2: 5.0 x (0.62 - h), at most 1.5 m/s.
             v_target = min(p.max_forward_mps, p.forward_gain * (stop_at - h))
         else:
             v_target = 0.0
 
-        # speed up gradually, slow down at once, never backward
         speed_up_limit = self._forward + p.max_forward_accel * dt
+        # TIDR 10-3: never below 0 (never backward). Speeds up by at most 0.5 m/s each second, slows down at once.
         self._forward = max(0.0, min(v_target, speed_up_limit))
 
-        # state and reason for the log
         if self._moving:
             state, reason = FollowState.ACTIVE, "following"
         elif h > p.target_box_height_high:

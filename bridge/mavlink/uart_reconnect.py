@@ -1,11 +1,4 @@
-"""SerialTransport that reopens itself after a serial error (SerialTransport itself is unchanged inside).
-요약: UART 오류가 나면 포트를 닫고 RETRY_S마다 다시 연다 (직접 UART 모드에서만 사용).
-
-SerialTransport counts read/write errors and never raises; it also never reopens. This wrapper closes it on the
-first new error and tries to open a fresh one every RETRY_S (the port is opened exclusive, as before). While the
-port is closed, read() returns b"" and write() drops the frame (counted). A silent link (wire unplugged, FC off)
-is not a serial error: it shows up as a heartbeat timeout in the adapter / lock, not here.
-"""
+# Reopens the UART automatically if it fails.
 
 import time
 
@@ -36,7 +29,7 @@ class ReconnectingSerial:
     def _open(self, now):
         try:
             self._t = self._factory(self.port, self.baud)
-        except Exception as e:  # noqa: BLE001 - serial.SerialException, OSError, lock held by another process
+        except Exception as e:
             self._t, self.last_error = None, f"open: {e}"
             self._next_open_t = now + RETRY_S
             self.on_event(now, f"UART open failed ({e}); retry in {RETRY_S} s")
@@ -81,7 +74,7 @@ class ReconnectingSerial:
             return
         self._t.write(data)
         self._check_errors(self._clock())
-        if self._t is None:  # this write failed and closed the port
+        if self._t is None:
             self.dropped_writes += 1
         else:
             self.written_frames += 1

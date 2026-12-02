@@ -1,21 +1,5 @@
-"""Strict filter for Pi -> SITL datagrams in the Windows relay. NOT in the drone's flight path.
-요약: 예전 Windows 시뮬레이터 릴레이용 필터. 실제 비행 경로에서는 쓰지 않는다 (shadow_bridge 테스트에서만 호출).
-      그래서 아래 한계값(0.20 m/s, 20 deg/s)은 비행 한계가 아니다; 비행 한계는 flight_tx_lock.py.
-
-Fail closed: a datagram is forwarded
-only if EVERY byte belongs to a complete, checksum-valid MAVLink 2 frame that passes all checks below; otherwise the
-whole datagram is dropped and nothing reaches SITL.
-
-    source      UDP source address must be exactly the Pi adapter (ip, port)
-    framing     MAVLink 2 only (magic 0xFD), unsigned (incompat_flags 0), compat_flags 0, complete frame, CRC incl.
-                CRC_EXTRA valid (pymavlink decoder), exactly one message per frame
-    sender      system 1 / component 191 (MAV_COMP_ID_ONBOARD_COMPUTER) = the Pi adapter
-    allowlist   HEARTBEAT: type ONBOARD_CONTROLLER, autopilot INVALID, base_mode 0, custom_mode 0
-                SET_POSITION_TARGET_LOCAL_NED: target 1/1, frame BODY_OFFSET_NED (9), type_mask 1479,
-                position / acceleration / yaw 0, vy = vz = 0, 0 <= vx <= 0.20 m/s, |yaw_rate| <= 20 deg/s, finite
-Everything else (COMMAND_LONG/INT, SET_MODE, RC override, MANUAL_CONTROL, PARAM_SET, missions, ...) is rejected.
-The value checks repeat the adapter's own limits on purpose (second, independent layer).
-"""
+# Old simulator relay filter, NOT in the flight path. Its limits are not the flight limits
+# (those are in flight_tx_lock.py and command_mapper.py).
 
 import math
 import struct
@@ -24,11 +8,11 @@ from dataclasses import dataclass
 from pymavlink.dialects.v20 import ardupilotmega as mav
 
 PI_SYSTEM = 1
-PI_COMPONENT = mav.MAV_COMP_ID_ONBOARD_COMPUTER  # 191
+PI_COMPONENT = mav.MAV_COMP_ID_ONBOARD_COMPUTER
 TARGET_SYSTEM, TARGET_COMPONENT = 1, mav.MAV_COMP_ID_AUTOPILOT1
-FRAME = mav.MAV_FRAME_BODY_OFFSET_NED  # 9
+FRAME = mav.MAV_FRAME_BODY_OFFSET_NED
 TYPE_MASK = 1479
-MAX_VX = 0.20 + 1e-6  # float32 rounding of 0.20
+MAX_VX = 0.20 + 1e-6
 MAX_YAW_RATE = math.radians(20.0) + 1e-6
 MAX_DATAGRAM = 1024
 HEADER, CRC_LEN = 10, 2
@@ -39,8 +23,8 @@ ALLOWED = {mav.MAVLINK_MSG_ID_HEARTBEAT: "HEARTBEAT",
 @dataclass(frozen=True)
 class Verdict:
     ok: bool
-    reason: str  # "OK" or the first failed check
-    messages: tuple = ()  # message type names (accepted datagrams only)
+    reason: str
+    messages: tuple = ()
 
 
 def _reject(reason):
@@ -72,7 +56,6 @@ def _check_target(m):
 
 
 def _split(data):
-    """Complete MAVLink 2 frames, or an error string."""
     frames, i = [], 0
     while i < len(data):
         if data[i] == 0xFE:
@@ -116,7 +99,7 @@ def check_datagram(data: bytes, source, expected_source) -> Verdict:
         parser.robust_parsing = False
         try:
             msgs = parser.parse_buffer(frame) or []
-        except Exception:  # pymavlink raises MAVError on CRC / length mismatch
+        except Exception:
             return _reject("CRC_OR_DECODE")
         if len(msgs) != 1 or msgs[0].get_msgId() != msgid or parser.buf_len() != 0:
             return _reject("CRC_OR_DECODE")

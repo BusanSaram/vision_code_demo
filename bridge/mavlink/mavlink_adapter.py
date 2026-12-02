@@ -1,23 +1,5 @@
-"""MAVLink adapter: FollowController commands -> ArduPilot GUIDED velocity targets, 10 Hz.
-요약: 최신 follow 명령을 받아 두었다가 10 Hz마다 safety_gate에 물어보고, 보낼 MAVLink 메시지를 만든다.
-
-Role: owned by bridge/guided_supervisor.GuidedControlBridge, which calls enable() / disable() / submit() / tick();
-the bytes it writes go through flight_tx_lock.GuidedFlightTxLock to the FC.
-
-Runs on the Raspberry Pi next to the AI pipeline but shares nothing with it except submit(): the pipeline hands
-over each NEW FollowController result; tick() runs at RATE_HZ (10 Hz) on its own clock and decides what to send
-(safety_gate.decide). Time is always passed in (`now`), so tests use a fake clock.
-
-Rules kept here (the per-tick decision is in safety_gate.py):
-    - disabled at start; enable() must be called explicitly (by the supervisor on the pilot's GUIDED entry)
-    - a sample is replaced only by a strictly newer result_t: re-submitting an old result never refreshes its age
-    - watchdog latches (adapter disables itself, enable() needed again):
-          HEARTBEAT_TIMEOUT  no autopilot heartbeat for > heartbeat_timeout_s (2 s), also if none since enable
-          NOT_ARMED / NOT_GUIDED  the vehicle disarmed or left GUIDED after the adapter had engaged
-    - after enable(), only commands from AI results newer than the enable time may move the vehicle
-    - outgoing messages are limited to HEARTBEAT (own, 1 Hz) and SET_POSITION_TARGET_LOCAL_NED; this module has
-      no code for arming, takeoff, mode changes, landing or RC override
-"""
+# Every 0.1 s: asks the Safety Gate, then sends the velocity target (or zero).
+# Also sends our companion HEARTBEAT once per second (TIDR 6-8).
 
 import math
 import threading
@@ -33,6 +15,7 @@ RATE_HZ = 10.0
 COMMAND_MAX_AGE_S = 0.5
 HEARTBEAT_TIMEOUT_S = 2.0
 NAV_TIMEOUT_S = 2.0
+# TIDR 6-8: our companion HEARTBEAT once per second.
 OWN_HEARTBEAT_PERIOD_S = 1.0
 ALLOWED_OUT = frozenset({mav.MAVLINK_MSG_ID_HEARTBEAT, mav.MAVLINK_MSG_ID_SET_POSITION_TARGET_LOCAL_NED})
 
@@ -51,8 +34,6 @@ class TickRecord:
 
 
 class MavlinkAdapter:
-    """enable() / disable(), submit() per new AI result, tick(now) at RATE_HZ -> TickRecord."""
-
     def __init__(self, transport, *, source_system: int = 1,
                  source_component: int = mav.MAV_COMP_ID_ONBOARD_COMPUTER,
                  target_system: int = 1, target_component: int = mav.MAV_COMP_ID_AUTOPILOT1,
@@ -66,17 +47,16 @@ class MavlinkAdapter:
         self.on_record = on_record
         self._mav = mav.MAVLink(None, srcSystem=source_system, srcComponent=source_component)
         self._parser = mav.MAVLink(None)
-        self._parser.robust_parsing = True  # corrupt bytes become BAD_DATA and are ignored
+        self._parser.robust_parsing = True
         self._lock = threading.Lock()
         self._sample: CommandSample | None = None
         self.enabled = False
         self.enabled_t = None
         self.fault: Reason | None = None
-        self._engaged = False  # vehicle was armed + GUIDED while enabled
+        self._engaged = False
         self._boot_t = None
         self._own_heartbeat_t = None
 
-    # ---- operator / pipeline side ----
 
     def enable(self, now: float) -> None:
         with self._lock:
@@ -87,7 +67,6 @@ class MavlinkAdapter:
             self.enabled, self._engaged = False, False
 
     def submit(self, command, result_t, selection_state=None) -> bool:
-        """Hand over one FollowController result. Returns True only for a genuinely new result."""
         if isinstance(result_t, bool) or not isinstance(result_t, (int, float)) or not math.isfinite(result_t):
             return False
         with self._lock:
@@ -96,7 +75,6 @@ class MavlinkAdapter:
             self._sample = CommandSample(command, float(result_t), selection_state)
             return True
 
-    # ---- 10 Hz loop ----
 
     def tick(self, now: float) -> TickRecord:
         if self._boot_t is None:
@@ -106,6 +84,7 @@ class MavlinkAdapter:
             sample = self._sample
             hb_age = self.vehicle.heartbeat_age(now)
             nav = self.vehicle.nav_health(now, self.nav_timeout_s)
+            # Safety Gate decision for this tick (10-4): BLOCK / ZERO / SEND.
             decision = decide(GateInput(
                 now=now, enabled=self.enabled, enabled_t=self.enabled_t, heartbeat_age=hb_age,
                 armed=self.vehicle.armed, guided=self.vehicle.guided, nav_ok=nav.ok, nav_reason=nav.reason,
@@ -123,10 +102,8 @@ class MavlinkAdapter:
             self.on_record(rec)
         return rec
 
-    # ---- internals ----
 
     def _watchdog(self, now: float, d: Decision) -> Decision:
-        """Latch faults that need a manual enable() again. Called with the lock held."""
         if not self.enabled:
             return d
         fault = None
@@ -158,7 +135,7 @@ class MavlinkAdapter:
 
     def _send_target(self, now: float, target, decision: Decision) -> None:
         if decision.action is not Action.SEND and not target.is_zero:
-            raise AssertionError("non-zero target outside SEND")  # cannot happen: guarded for the tests
+            raise AssertionError("non-zero target outside SEND")
         msg = self._mav.set_position_target_local_ned_encode(
             self._time_boot_ms(now), self.vehicle.target_system, self.vehicle.target_component,
             command_mapper.FRAME, command_mapper.TYPE_MASK,
@@ -181,8 +158,6 @@ class MavlinkAdapter:
 
 
 def run_loop(adapter: MavlinkAdapter, clock, sleep, should_stop, rate_hz: float = RATE_HZ) -> None:
-    """Fixed-rate loop. clock/sleep are injected (time.monotonic / time.sleep in real use, fakes in tests).
-    An overrun does not cause a burst of catch-up ticks."""
     period = 1.0 / rate_hz
     next_t = clock()
     while not should_stop():

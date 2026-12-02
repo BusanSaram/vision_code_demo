@@ -1,11 +1,4 @@
-"""Live console view for guided_bridge_uart.py --live: one table row per second, stacking downwards.
-요약: bridge 상태를 1초마다 표 한 줄로 출력하는 표시 전용 함수들 (I/O 없음).
-
-Every row shows what the Pi RECEIVES (FC heartbeat, armed, mode, FC status, EKF, sensor health, GPS fix, vision
-record; FC status / sensors / GPS come from fc_telemetry.FcTelemetry and are display only) and SENDS (message counts,
-current velocity target), and which GUIDED preconditions are missing. The functions only read state the bridge
-already keeps (no I/O, no extra MAVLink).
-"""
+# Text live view of the bridge: one table row per second. Display only.
 
 import math
 
@@ -38,10 +31,9 @@ GUIDED live view - one row per second (Ctrl+C to stop)
 
 
 def _group_line():
-    """A line above HEADER that marks which columns are received from the FC, from the camera, and sent."""
     line = [" "] * len(HEADER)
 
-    def span(label, start, end):  # end exclusive
+    def span(label, start, end):
         width = end - start
         text = f"<{(' ' + label + ' ').center(width - 2, '-')}>" if width > len(label) + 4 else label.center(width)
         line[start:end] = list(text[:width])
@@ -75,7 +67,6 @@ def _ai(br, now, ai_rec, fails):
 
 
 def row(br, now, ai_rec=None, tick=None, elapsed=0.0):
-    """One table row (fits 120 columns)."""
     lk, tm = br.lock, br.telemetry
     fails = br.preconditions(now)
     hb = "--" if "FC_HEARTBEAT_STALE" in fails else "OK"
@@ -103,17 +94,14 @@ VALUES_INDENT = "      "
 
 
 def values_row(br):
-    """The sensor-value line printed under each row."""
     return VALUES_INDENT + br.telemetry.values_line()
 
 
 def header_block():
-    """Printed at the start and every few rows: column groups, row header, and the value-line headers."""
     from fc_telemetry import FcTelemetry
     return "\n".join([GROUP, HEADER] + [(VALUES_INDENT + h).rstrip() for h in FcTelemetry.VALUES_HEADER])
 
 
 def event_line(clock_text, text, width=96):
-    """An event between rows, e.g. '       > 11:36:35 EKF_STATUS_REPORT stream: arriving'."""
     line = f"       > {clock_text} {text}"
     return line if len(line) <= width else line[:width - 3] + "..."

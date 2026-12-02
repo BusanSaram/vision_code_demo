@@ -1,18 +1,4 @@
-"""Backend-independent container for one frame of person detections with keypoints.
-요약: 한 결과의 사람 박스, 점수, 관절 17개를 같은 순서의 배열로 담는 자료형.
-
-Pipeline position:
-    IMX500 YOLOv8n-Pose (vision/imx_pose_tracking.py) -> PoseDetections -> PersonTracker (BoT-SORT)
-
-`PoseDetections` keeps each person's bbox, confidence, class and 17 COCO
-keypoints in parallel arrays, so row i of every array always describes the
-same detection. It also exposes the small `Boxes`-like interface the
-Ultralytics BOTSORT tracker reads (`conf`, `cls`, `xyxy`, `xywh`, `len()`,
-boolean-mask indexing), so it can be passed to `PersonTracker.update()`
-directly - no Ultralytics object has to cross this boundary.
-
-The IMX500 program builds one per new result with `PoseDetections.from_arrays()`.
-"""
+# The AI camera's person boxes and keypoints, in the format BoT-SORT expects.
 
 from dataclasses import dataclass
 
@@ -23,12 +9,10 @@ from coco_keypoints import NUM_KEYPOINTS
 
 @dataclass(frozen=True, eq=False)
 class PoseDetections:
-    """Row i of xyxy / conf / cls / keypoints = detection i."""
-
-    xyxy: np.ndarray  # (N, 4) float32, x1 y1 x2 y2 in frame pixels
-    conf: np.ndarray  # (N,) float32 detection confidence
-    cls: np.ndarray  # (N,) float32 class id (always person here)
-    keypoints: np.ndarray  # (N, 17, 3) float32, (x, y, confidence) in frame pixels
+    xyxy: np.ndarray
+    conf: np.ndarray
+    cls: np.ndarray
+    keypoints: np.ndarray
 
     def __post_init__(self):
         n = len(self.xyxy)
@@ -41,11 +25,6 @@ class PoseDetections:
 
     @classmethod
     def from_arrays(cls, xyxy, conf, classes, keypoints) -> "PoseDetections":
-        """Build from array-likes, converting to float32 numpy.
-
-        `keypoints` must include a per-keypoint confidence column, shape
-        (N, 17, 3). `None` is only accepted when there are no detections.
-        """
         xyxy = np.asarray(xyxy, dtype=np.float32).reshape(-1, 4)
         if len(xyxy) == 0:
             keypoints = np.zeros((0, NUM_KEYPOINTS, 3), dtype=np.float32)
@@ -55,7 +34,7 @@ class PoseDetections:
             xyxy=xyxy,
             conf=np.asarray(conf, dtype=np.float32).reshape(-1),
             cls=np.asarray(classes, dtype=np.float32).reshape(-1),
-            keypoints=np.asarray(keypoints, dtype=np.float32),  # shape checked in __post_init__
+            keypoints=np.asarray(keypoints, dtype=np.float32),
         )
 
     @classmethod
@@ -64,7 +43,6 @@ class PoseDetections:
 
     @property
     def xywh(self) -> np.ndarray:
-        """(N, 4) center-x, center-y, width, height - the format BoT-SORT reads."""
         x1, y1, x2, y2 = self.xyxy.T
         return np.stack([(x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1], axis=1)
 
@@ -72,7 +50,6 @@ class PoseDetections:
         return len(self.xyxy)
 
     def __getitem__(self, index) -> "PoseDetections":
-        """Row selection (e.g. a boolean mask) applied to all arrays together."""
         return PoseDetections(
             xyxy=self.xyxy[index].reshape(-1, 4),
             conf=self.conf[index].reshape(-1),

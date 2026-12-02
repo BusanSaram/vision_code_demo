@@ -1,18 +1,4 @@
-"""Display-only flight-controller telemetry for the live view (guided_bridge_uart.py --live).
-요약: FC 상태(센서 건강, GPS, 배터리, 자세 등)를 화면 표시용으로만 저장한다. 비행 판단에는 쓰지 않는다.
-
-Keeps the latest values of things ArduPilot already decides for itself (team request, display only):
-    HEARTBEAT.system_status   ArduCopter reports MAV_STATE_CRITICAL while any failsafe is triggered
-                              (GCS_MAVLink_Copter::vehicle_system_status, Copter 4.7.1)
-    SYS_STATUS                sensor present / enabled / healthy bits (gyro, accel, mag, baro, GPS, AHRS) and the
-                              battery voltage (the same sensors the pre-arm checks look at)
-    GPS_RAW_INT               fix type (3 = 3D) and satellites visible (GPS failsafe: "3D lock")
-    RAW_IMU, SCALED_PRESSURE, ATTITUDE, GLOBAL_POSITION_INT
-                              values for the value line (gyro, accel, compass, baro pressure, attitude, and
-                              ArduPilot's baro-based height above home / start point)
-Nothing here gates commands: GuidedControlBridge.preconditions() is unchanged. on_event reports changes of the
-system status and of the unhealthy-sensor list so they show up as event lines.
-"""
+# FC telemetry for the live view only (sensors, GPS, battery). Not used for flight decisions.
 
 import math
 
@@ -21,7 +7,7 @@ from pymavlink.dialects.v20 import ardupilotmega as mav
 G = 9.80665
 FC_SYSID, FC_COMPID = 1, mav.MAV_COMP_ID_AUTOPILOT1
 STATE_NAMES = {0: "?", 1: "BOOT", 2: "CALIB", 3: "STBY", 4: "ACT", 5: "CRIT", 6: "EMRG", 7: "OFF", 8: "TERM"}
-SENSORS = (  # (short name, MAV_SYS_STATUS_SENSOR bit)
+SENSORS = (
     ("GYRO", mav.MAV_SYS_STATUS_SENSOR_3D_GYRO),
     ("ACC", mav.MAV_SYS_STATUS_SENSOR_3D_ACCEL),
     ("MAG", mav.MAV_SYS_STATUS_SENSOR_3D_MAG),
@@ -33,27 +19,23 @@ FIX_NAMES = {0: "NOGPS", 1: "NOFIX", 2: "2D", 3: "3D", 4: "DGPS", 5: "RTKFL", 6:
 
 
 class FcTelemetry:
-    """on_message() is a lock listener; the text helpers format values for live_view.py."""
-
     def __init__(self, on_event=None):
         self.on_event = on_event or (lambda now, text: None)
         self.system_status = None
         self.sys_t = None
         self.present = self.enabled = self.health = 0
-        self.voltage = None  # V
+        self.voltage = None
         self.gps_t = None
         self.fix_type = None
         self.sats = None
         self._last_bad = None
-        # sensor values for the live view value line; 0 until the first message arrives
-        self.gyro = (0.0, 0.0, 0.0)  # deg/s     RAW_IMU x/y/zgyro (ArduPilot: mrad/s)
-        self.acc = (0.0, 0.0, 0.0)  # m/s^2      RAW_IMU x/y/zacc (ArduPilot: mG)
-        self.mag = (0, 0, 0)  # mGauss          RAW_IMU x/y/zmag
-        self.press = 0.0  # hPa                 SCALED_PRESSURE press_abs
-        self.temp = 0.0  # deg C                SCALED_PRESSURE temperature (cdegC)
-        self.alt = 0.0  # m                     GLOBAL_POSITION_INT relative_alt (mm): ArduPilot's height above
-        #                                       home / its start point, from the barometer (works without GPS)
-        self.att = (0.0, 0.0, 0.0)  # deg       ATTITUDE roll / pitch / yaw (AHRS output)
+        self.gyro = (0.0, 0.0, 0.0)
+        self.acc = (0.0, 0.0, 0.0)
+        self.mag = (0, 0, 0)
+        self.press = 0.0
+        self.temp = 0.0
+        self.alt = 0.0
+        self.att = (0.0, 0.0, 0.0)
 
     def on_message(self, m, now):
         if (m.get_srcSystem(), m.get_srcComponent()) != (FC_SYSID, FC_COMPID):
@@ -92,7 +74,6 @@ class FcTelemetry:
         elif k == "GLOBAL_POSITION_INT":
             self.alt = m.relative_alt / 1000.0
 
-    # two header lines aligned with values_line(): group names with units, then the field above each number
     VALUES_HEADER = (
         f"{'gyro deg/s':<21}  {'accel m/s2':<21}  {'compass mGauss':<21}  {'baro hPa / alt m':<20}  "
         f"{'AHRS attitude deg':<23}",
@@ -101,8 +82,6 @@ class FcTelemetry:
     )
 
     def values_line(self):
-        """Sensor values (0 = no message yet): gyro deg/s, accel m/s^2, compass mGauss, baro pressure hPa and
-        ArduPilot's relative altitude m (from the baro), AHRS attitude roll / pitch / yaw deg."""
         g, a, mg, t = self.gyro, self.acc, self.mag, self.att
         return (f"GYR {g[0]:+5.1f} {g[1]:+5.1f} {g[2]:+5.1f}  ACC {a[0]:+5.1f} {a[1]:+5.1f} {a[2]:+5.1f}  "
                 f"MAG {mg[0]:+5d} {mg[1]:+5d} {mg[2]:+5d}  BAR {self.press:6.1f} ALT {self.alt:+5.1f}  "
@@ -112,12 +91,9 @@ class FcTelemetry:
         return "?" if self.system_status is None else STATE_NAMES.get(self.system_status, str(self.system_status))
 
     def unhealthy(self):
-        """Short names of sensors that are present and enabled but not healthy (empty = all fine)."""
         return [n for n, b in SENSORS if self.present & b and self.enabled & b and not self.health & b]
 
     def sensor_codes(self, now, max_age_s=3.0):
-        """Per sensor (SENSORS order): OK healthy, !! present but not healthy, OFF present but disabled,
-        -- not present, ? no fresh SYS_STATUS."""
         if self.sys_t is None or now - self.sys_t > max_age_s:
             return ["?"] * len(SENSORS)
         out = []

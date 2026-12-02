@@ -1,40 +1,6 @@
-"""Vision program (drone-vision service): camera -> person -> pose command -> target -> follow command.
-요약: 카메라로 사람을 찾고 따라갈 사람을 고른 뒤, "앞으로 몇 m/s, 몇 도/s로 돌아라"를 계산해 파일에 적는 메인 프로그램.
-
-Role
-    Entry point of the vision side. It never talks to the flight controller: it only writes follow commands to
-    <out>/follow_shadow.jsonl, one JSON record per line. The GUIDED bridge (bridge/guided_bridge_uart.py) is a
-    separate process that reads that file and decides whether to send anything to the drone.
-    ("shadow" in names and log lines is historical: this process computes commands but never sends them itself.)
-
-Data flow, once per NEW IMX500 result (a result is "new" when the output tensor changes; see the md5 check in main)
-    IMX500 sensor runs YOLOv8n-Pose (model/pack/network.rpk) -> boxes, scores, 17 keypoints per person
-    -> parse() / to_frame()               keep score > CONF, convert 640x640 model pixels to frame pixels
-    -> PoseDetections.from_arrays()       core/pose_detections.py
-    -> ImxTrackingPipeline.update_new()   core/imx500_tracking_pipeline.py, which runs in order:
-           PersonTracker (BoT-SORT track IDs) -> TrackValidator (CANDIDATE / CONFIRMED)
-           -> classify_pose (ONE_ARM_UP / T_POSE / DOUBLE_BICEPS) -> TrackPoseStabilizers (pose must be held)
-           -> TargetSelector (SEARCHING / FOLLOWING / LAND_REQUESTED)
-    -> NoPersonLandingTimer.observe()     no_person_landing.py (only with --no-person-land on)
-    -> follow_output()                    PiFollowController (pi_follow_controller.py) with PI_FOLLOW_PARAMS
-                                          (follow_config.py) -> forward m/s, yaw deg/s, hold, land
-    -> follow_shadow.jsonl                written by ShadowFollower (core/follow_shadow.py)
-On frames without a new result: ImxTrackingPipeline.check_stall() expires tracks if results stop, and the
-controller's command_at() keeps the written command up to date (it times out to zero).
-
-Also written: <out>/updates.jsonl (one line per new result: tracks, poses, selection, follow) and a STATUS log
-line every STATUS_EVERY_S seconds. Optional PC viewer on TCP 5001 (ViewerLink); it can never block processing.
-
-Time base: SensorTimestamp of the frame each new result arrived with (Pi monotonic clock, seconds).
-Pose gate (TIDR 7-1, vision/pose_gate.py): body poses are recognised only while the GUIDED bridge reports ACTIVE
-in <out>/bridge_state.json (the pilot switched to GUIDED and every precondition holds). Otherwise (LOITER, bridge
-DISABLED / STOPPING / not running / file stale) pose recognition is OFF and the no-person timer does not run. Every
-change ON <-> OFF resets the session (target released, back to SEARCHING). --pose-gate always: poses always ON
-(bench / CDR demo without a bridge).
-
-Development helpers: `kill -USR1 <pid>` or the viewer "r" key resets the selection (back to SEARCHING).
-Stop: Ctrl+C or SIGTERM (the camera is released cleanly).
-"""
+# Main vision program on the Pi (service drone-vision).
+# Each new IMX500 AI result (~7 per second): tracking pipeline -> follow controller ->
+# one record in track_run/follow_shadow.jsonl, which the bridge reads.
 
 import argparse
 import collections
@@ -52,44 +18,40 @@ from dataclasses import replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PROJECT = HERE.parent  # ~/drone_active_project: .ultra_cfg/, model/ and track_run/ stay at the project root
+PROJECT = HERE.parent
 os.environ.setdefault("YOLO_CONFIG_DIR", str(PROJECT / ".ultra_cfg"))
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE / "core"))
 
-import numpy as np  # noqa: E402
-import simplejpeg  # noqa: E402
-from picamera2 import Picamera2  # noqa: E402
-from picamera2.devices import IMX500  # noqa: E402
+import numpy as np
+import simplejpeg
+from picamera2 import Picamera2
+from picamera2.devices import IMX500
 
-from coco_pose_recognizer import POSE_TO_COMMAND  # noqa: E402
-from follow_config import PI_FOLLOW_PARAMS, display_params  # noqa: E402  (Pi-only)
-from follow_shadow import JsonlWriter, ShadowFollower, command_record  # noqa: E402
-from pi_follow_controller import PiFollowController  # noqa: E402  (Pi-only)
-from pose_gate import PoseGate  # noqa: E402  (Pi-only: poses only while the GUIDED bridge is ACTIVE)
-from imx500_tracking_pipeline import ImxTrackingPipeline  # noqa: E402
-from no_person_landing import NoPersonLandingTimer, PiTargetSelector  # noqa: E402  (Pi-only, next to this file)
-from pose_detections import PoseDetections  # noqa: E402
-from track_validator import CONFIRMATION_TIME, LOST_GRACE_TIME  # noqa: E402
+from coco_pose_recognizer import POSE_TO_COMMAND
+from follow_config import PI_FOLLOW_PARAMS, display_params
+from follow_shadow import JsonlWriter, ShadowFollower, command_record
+from pi_follow_controller import PiFollowController
+from pose_gate import PoseGate
+from imx500_tracking_pipeline import ImxTrackingPipeline
+from no_person_landing import NoPersonLandingTimer, PiTargetSelector
+from pose_detections import PoseDetections
+from track_validator import CONFIRMATION_TIME, LOST_GRACE_TIME
 
-CONF = 0.25  # Pi-side detection filter (score > CONF, strict, as Ultralytics on Windows)
-IMX500_NEW_TRACK_THRESH = 0.60  # IMX500-only; the Windows value is imx500_tracking_pipeline.NEW_TRACK_THRESH = 0.8
+# REQ 9-1: minimum detection confidence for a person box (people at 3-5 m pass).
+CONF = 0.25
+IMX500_NEW_TRACK_THRESH = 0.60
 INPUT = 640.0
 STATUS_EVERY_S = 5.0
 
 
-# ---------- IMX500 output -> frame coordinates ----------
-
 def parse(outputs):
-    """IMX500 output tensors -> (boxes (N, 4), scores (N,), keypoints (N, 17, 3)) for people with score > CONF.
-    Coordinates are still in model input pixels (INPUT x INPUT); to_frame() converts them."""
     boxes, scores, _labels, kpts = (np.asarray(o) for o in outputs[:4])
     keep = np.flatnonzero(scores > CONF)
     return boxes[keep], scores[keep], kpts[keep].reshape(-1, 17, 3)
 
 
 def to_frame(boxes, kpts, roi):
-    """Default inference ROI = full sensor (stretch); linear per axis into the main stream via get_roi_scaled()."""
     rx, ry, rw, rh = roi
     b = boxes.astype(np.float32).copy()
     b[:, [0, 2]] = rx + b[:, [0, 2]] / INPUT * rw
@@ -100,14 +62,10 @@ def to_frame(boxes, kpts, roi):
     return b, k
 
 
-# ---------- optional viewer link ----------
-
 class ViewerLink:
-    """Accepts one viewer at a time on TCP 5001 (reconnects allowed). send_latest() never blocks the caller."""
-
     def __init__(self, port=5001, log=print, on_reset=None):
         self.log = log
-        self.on_reset = on_reset  # DEV ONLY: viewer "r" key -> RESET request; the Pi performs the reset
+        self.on_reset = on_reset
         self.slot: queue.Queue = queue.Queue(maxsize=1)
         self.conn = None
         self.connected = threading.Event()
@@ -132,7 +90,6 @@ class ViewerLink:
             threading.Thread(target=self._read_requests, args=(conn,), daemon=True, name="viewer-requests").start()
 
     def _read_requests(self, conn):
-        """Only request accepted from the viewer: b"RESET\\n" (dev session reset). Anything else is ignored."""
         buf = b""
         while True:
             try:
@@ -151,7 +108,7 @@ class ViewerLink:
         if not self.connected.is_set():
             return
         try:
-            self.slot.get_nowait()  # drop the stale one: latest wins
+            self.slot.get_nowait()
         except queue.Empty:
             pass
         self.slot.put_nowait((frame, meta))
@@ -175,10 +132,7 @@ class ViewerLink:
                 conn.close()
 
 
-# ---------- helpers ----------
-
 def pick_clock(sensor_ns):
-    """Which CLOCK_* the SensorTimestamp uses (for capture->processed lag only, never for decisions)."""
     best = min((abs(time.clock_gettime_ns(c) - sensor_ns), c) for c in (time.CLOCK_BOOTTIME, time.CLOCK_MONOTONIC))
     return best[1]
 
@@ -196,8 +150,6 @@ def pct(values, q):
 
 
 def create_pi_shadow(log_path, max_mb, frame_size, metadata, params=PI_FOLLOW_PARAMS):
-    """ShadowFollower = controller + JSONL writer. It writes follow_shadow.jsonl, the file the GUIDED bridge reads.
-    Its default controller is replaced by PiFollowController (the controller actually used on the drone)."""
     shadow = ShadowFollower(JsonlWriter(log_path, max_bytes=int(max_mb * 1024 * 1024)), frame_size[0], frame_size[1],
                             params=params, metadata={**metadata, "controller": "PiFollowController"})
     shadow.controller = PiFollowController(params)
@@ -205,9 +157,6 @@ def create_pi_shadow(log_path, max_mb, frame_size, metadata, params=PI_FOLLOW_PA
 
 
 def follow_output(pipeline, shadow, now_proc, new):
-    """Follow command for this frame as a command_record dict (also written to follow_shadow.jsonl).
-    new=True: once per fresh result (FollowController.update); False: other frames (command_at: the last command,
-    forced to zero once it is too old)."""
     if not shadow.enabled:
         return {"state": "SHADOW_DISABLED", "stage": "shadow", "reason": str(shadow.error), "fwd": 0.0,
                 "yaw": 0.0, "hold": True, "land": False, "target_id": None}
@@ -228,21 +177,17 @@ def selection_meta(result, status):
     }
 
 
+# TIDR 12-6: reads PoseGate; when poses switch ON/OFF the selection session is reset.
 def pose_gate_step(pose_gate, prev, pipeline, no_person, log):
-    # called once per new AI result, before update_new(); returns (gate status, changed)
-    # any ON <-> OFF change starts a new session, so leaving GUIDED releases the target
     new = pose_gate.check()
 
-    # first result: only log the starting state
     if prev == None:
         log(f"POSE GATE {'ON' if new.enabled else 'OFF'} at start: {new.reason}")
         return new, False
 
-    # no change
     if new.enabled == prev.enabled:
         return new, False
 
-    # changed: selector back to SEARCHING, target and pose holds cleared, no-person timer cleared
     pipeline.reset_session()
     no_person.reset()
     log(f"POSE GATE {'ON' if new.enabled else 'OFF'}: {new.reason} -> session reset "
@@ -251,9 +196,6 @@ def pose_gate_step(pose_gate, prev, pipeline, no_person, log):
 
 
 def main():
-    """Set up camera + pipeline, then loop over camera frames until Ctrl+C / SIGTERM.
-    Each loop iteration: (1) read frame + IMX500 output, (2) if the output is new, run the full pipeline and
-    write the follow command, else only stall check + command timeout, (3) send to the viewer, (4) STATUS log."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=str(PROJECT / "model/pack/network.rpk"))
     ap.add_argument("--out", default=str(PROJECT / "track_run"))
@@ -282,18 +224,17 @@ def main():
     def request_reset(by):
         reset_source["by"] = by
         reset_requested.set()
-    signal.signal(signal.SIGUSR1, lambda _s, _f: request_reset("SIGUSR1"))  # DEV ONLY, like the Windows "r" key
+    signal.signal(signal.SIGUSR1, lambda _s, _f: request_reset("SIGUSR1"))
 
     t0 = time.monotonic()
     imx500 = IMX500(args.model)
     picam2 = Picamera2(imx500.camera_num)
     config = picam2.create_preview_configuration(main={"size": (640, 480), "format": "RGB888"}, buffer_count=6)
     picam2.configure(config)
-    # target_lost_time: a selected person missing from new results for 2.0 s is dropped -> back to SEARCHING
-    # (the person must raise one arm again to be re-selected)
-    pipeline =ImxTrackingPipeline(new_track_thresh=IMX500_NEW_TRACK_THRESH, target_lost_time=2.0)  # rest = Windows default
-    pipeline.selector = PiTargetSelector()  # original TargetSelector + the Pi-only SEARCHING -> LAND_REQUESTED transition
-    no_person = NoPersonLandingTimer()  # SEARCHING + 0 people for 10 s (fresh results only) -> LAND_REQUESTED
+    # TIDR 11-1 / 11-3: a target missing from new results for more than 2.0 s is dropped -> SEARCHING.
+    pipeline =ImxTrackingPipeline(new_track_thresh=IMX500_NEW_TRACK_THRESH, target_lost_time=2.0)
+    pipeline.selector = PiTargetSelector()
+    no_person = NoPersonLandingTimer()
     no_person_on = args.no_person_land == "on"
     log(f"no-person landing timer {'ON (10 s)' if no_person_on else 'OFF (--no-person-land off)'}; "
         "DOUBLE_BICEPS LAND always on")
@@ -301,7 +242,7 @@ def main():
         log(f"pose gate: body poses only while the GUIDED bridge is ACTIVE ({pose_gate.path})")
     else:
         log("pose gate: OFF - body poses always on (--pose-gate always, bench / demo without a bridge)")
-    gate = None  # last PoseGate status (None before the first new result)
+    gate = None
     frame_size = tuple(config["main"]["size"])
     shadow = create_pi_shadow(str(out / "follow_shadow.jsonl"), args.shadow_log_max_mb, frame_size, metadata={
         "app": "imx_pose_tracking.py (Raspberry Pi)", "model": args.model,
@@ -342,7 +283,6 @@ def main():
 
     try:
         while True:
-            # ---- (1) one camera frame + its IMX500 output ----
             req = picam2.capture_request()
             try:
                 md = req.get_metadata()
@@ -356,9 +296,9 @@ def main():
                 prev_ts = ts
                 outputs = imx500.get_outputs(md, add_batch=False)
                 is_new = False
-                # The IMX500 repeats its last output on frames where no new inference finished. A changed md5 of
-                # the output tensors = a NEW result; only new results go through the tracker and controller.
                 if outputs is not None:
+                    # REQ 9-4: the camera gives ~28 frames/s but a new AI result only every ~4 frames;
+                    # a result counts as new when its output bytes change (~7 results/s outdoors, need >= 4).
                     h = hashlib.md5(b"".join(np.ascontiguousarray(o).tobytes() for o in outputs)).hexdigest()
                     if h != last_hash:
                         is_new, last_hash = True, h
@@ -367,7 +307,7 @@ def main():
                         boxes, scores, kpts = parse(outputs)
                         fb, fk = to_frame(boxes, kpts, imx500.get_roi_scaled(req))
                 need_frame = is_new or (viewer is not None and viewer.connected.is_set())
-                frame = req.make_array("main") if need_frame else None  # BGR (RGB888), copied out of the buffer
+                frame = req.make_array("main") if need_frame else None
                 kpi = imx500.get_kpi_info(md)
             finally:
                 req.release()
@@ -381,7 +321,6 @@ def main():
                 log(f"DEV SESSION RESET ({reset_source['by']}): selector -> SEARCHING, target cleared, pose holds cleared "
                     "(tracker / validator keep running) - same as the Windows 'r' key")
 
-            # ---- (2a) NEW result: tracking -> validation -> pose -> selection -> follow command ----
             if is_new:
                 if clock is None:
                     clock = pick_clock(ts)
@@ -390,15 +329,17 @@ def main():
                     first_result_logged = True
                 t = ts / 1e9
                 dets = PoseDetections.from_arrays(fb, scores, np.zeros(len(scores)), fk if len(fk) else None)
+                # TIDR 12-6: poses_enabled comes from the pose gate (bridge ACTIVE or not).
                 gate, gate_changed = pose_gate_step(pose_gate, gate, pipeline, no_person, log)
                 if gate_changed:
                     prev_candidates = {}
                 p0 = time.perf_counter()
-                result = pipeline.update_new(dets, frame, t, poses_enabled=gate.enabled)  # tracking -> validation -> gestures -> selection
+                # One pass of the pipeline per new AI result.
+                result = pipeline.update_new(dets, frame, t, poses_enabled=gate.enabled)
                 was_zero = no_person.zero_since is not None
                 if not gate.enabled:
-                    no_person.reset()  # pose gate OFF: no AI landing decisions at all
-                landed = (no_person.observe(t, len(dets), pipeline.selector)  # all detected people, fresh result
+                    no_person.reset()
+                landed = (no_person.observe(t, len(dets), pipeline.selector)
                           if no_person_on and gate.enabled else None)
                 if landed is not None:
                     result = pipeline.last_result = replace(pipeline.last_result, selection=landed)
@@ -457,13 +398,12 @@ def main():
                             list(sel.event_track_ids)],
                     "follow": None if follow_rec is None else [follow_rec["state"], follow_rec["fwd"],
                                                                follow_rec["yaw"], follow_rec["land"]]}) + "\n")
-            # ---- (2b) no new result on this frame: stall check, and refresh the (timing-out) follow command ----
             elif now is not None:
                 stall_sel = pipeline.check_stall(now)
                 if clock is not None:
                     follow_rec = follow_step(time.clock_gettime_ns(clock) / 1e9, new=False)
                 if stall_sel is not None:
-                    no_person.reset()  # an inference stall is not evidence of zero people
+                    no_person.reset()
                     stalls += 1
                     log(f"STALL: no new IMX500 result for >= {pipeline.no_result_timeout}s -> tracks expired; "
                         f"selection {stall_sel.state.value} event "
@@ -471,7 +411,6 @@ def main():
                     if stall_sel.event is not None:
                         selection_events[stall_sel.event.value] += 1
 
-            # ---- (3) optional PC viewer: frame + everything it draws (display only) ----
             if viewer is not None and viewer.connected.is_set() and frame is not None:
                 res = pipeline.last_result
                 status = pipeline.target_status(now) if now is not None else None
@@ -499,12 +438,11 @@ def main():
                 }
                 if status is not None:
                     meta.update(selection_meta(res, status))
-                meta["follow"] = follow_rec  # Pi FollowController output (shadow, never sent)
+                meta["follow"] = follow_rec
                 meta["shadow"] = {"enabled": shadow.enabled, "error": shadow.error}
-                meta["follow_params"] = follow_params  # reference values for the viewer (62 / 60 / 64 %)
+                meta["follow_params"] = follow_params
                 viewer.send_latest(frame, meta)
 
-            # ---- (4) STATUS log line every STATUS_EVERY_S seconds ----
             wnow = time.monotonic()
             if wnow - t_status >= STATUS_EVERY_S:
                 cpu = (time.process_time() - cpu0) / (wnow - wall0) * 100
@@ -514,6 +452,7 @@ def main():
                                                                if v.tracked_person.track_id in res.pose_states else "")
                     for v in res.validated_tracks}
                 st = pipeline.target_status(now) if now is not None else None
+                # REQ 9-4: results per second, printed to the log (the viewer shows the same rate).
                 log(f"STATUS results/s {win_results / (wnow - t_status):4.1f} | updates {updates} | upd_ms p50 "
                     f"{pct(win_upd_ms, 50)} p95 {pct(win_upd_ms, 95)} max {round(max(win_upd_ms), 2) if win_upd_ms else None} "
                     f"| lag_ms p50 {pct(win_lag_ms, 50)} | cam {1000 / float(np.median(frame_iv)) if frame_iv else 0:4.1f} "
@@ -530,7 +469,7 @@ def main():
     finally:
         picam2.stop(); picam2.close()
         events.close()
-        for line in shadow.close():  # flushes the shadow JSONL writer
+        for line in shadow.close():
             log(line)
         log(f"camera released | frames {frames} updates {updates} stalls {stalls} dropped {dropped} | upd_ms p50 "
             f"{pct(all_upd_ms, 50)} p95 {pct(all_upd_ms, 95)} | ids {sorted(ever_ids)} confirmed {sorted(ever_confirmed)} "

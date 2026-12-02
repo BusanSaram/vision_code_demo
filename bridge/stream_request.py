@@ -1,15 +1,4 @@
-"""Ask the FC to send one telemetry message at a fixed rate (MAV_CMD_SET_MESSAGE_INTERVAL), and re-ask if needed.
-요약: FC에게 "이 메시지를 몇 Hz로 보내 달라"고 요청하고, 링크가 끊겼다 돌아오면 다시 요청한다.
-
-Role: GuidedControlBridge creates one StreamRequester per stream in flight_tx_lock.STREAM_REQUESTS
-(EKF_STATUS_REPORT is needed for the preconditions; the others are for the live view only).
-
-ArduPilot keeps the interval for the link until the FC reboots (RAM only, not a parameter). States:
-    WAIT_LINK  no fresh FC heartbeat (or new link epoch)     REQUESTED  waiting for the first message
-    STREAMING  messages arrive                                FAILED     MAX_ATTEMPTS used in this link epoch
-A heartbeat gap > LINK_LOST_S starts a new epoch (FC reboot / link loss): the stream is requested again.
-COMMAND_ACK does not name the message id, so ACKs are only logged; arrival of the stream is what counts.
-"""
+# Asks the FC to stream the telemetry the bridge needs (SET_MESSAGE_INTERVAL).
 
 from pymavlink.dialects.v20 import ardupilotmega as mav
 
@@ -21,8 +10,6 @@ MAX_ATTEMPTS = len(RETRY_DELAYS_S)
 
 
 class StreamRequester:
-    """State machine for one stream: call update(now) every tick, on_message() for each FC message."""
-
     def __init__(self, msg_id, write, on_event=None, start_delay_s=0.0):
         self.msg_id = msg_id
         self.interval_us = STREAM_REQUESTS[msg_id]
@@ -61,7 +48,7 @@ class StreamRequester:
         elif m.get_msgId() == self.msg_id:
             self.times.append(now)
             del self.times[:-200]
-            if self.state == "REQUESTED":  # a stream already arriving at another rate is requested once anyway
+            if self.state == "REQUESTED":
                 self.state = "STREAMING"
                 self.on_event(now, f"{self.name} stream: arriving (epoch {self.epoch}, attempt {self.attempts})")
 

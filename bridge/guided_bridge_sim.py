@@ -1,28 +1,5 @@
-"""GUIDED bridge entry point for ArduPilot SITL simulation only (not used on the drone).
-요약: 시뮬레이터용 bridge. 실제 드론은 guided_bridge_uart.py를 쓰고, 이 파일에서는 Tail과
-      serial_forwarder_check만 가져다 쓴다.
-
-    pipeline follow_shadow.jsonl (read-only tail) -> GuidedControlBridge (DISABLED at start) -> GuidedFlightTxLock
-    -> transport:
-         --transport loopback-tcp  LoopbackTcpTransport -> SITL serial port on this machine (WSL)
-         --transport relay-udp     UdpTransport (bridge/mavlink) -> Windows relay
-                                   (mav_relay_win.py, uplink filtered) -> WSL SITL; the same path the Gazebo demos use
-
-There is deliberately no serial / UART option: GuidedFlightTxLock refuses serial transports (PHYSICAL_UART_ALLOWED
-= False) and the physical STM32 is reachable only through a serial device. A network transport can reach it only if
-some process on this host forwards network MAVLink to a serial port, so the bridge refuses to start while any
-process holds a serial device (serial_forwarder_check). The physical entry point is guided_bridge_uart.py.
-Relay path note: the relay forwards only HEARTBEAT / SET_POSITION_TARGET_LOCAL_NED, so SITL must stream
-EKF_STATUS_REPORT on that link by parameters (step17b_relay.parm); the bridge's own
-SET_MESSAGE_INTERVAL requests are dropped by the relay, which is harmless.
-
-AI control is managed only by the pilot's RC LOITER/GUIDED switch: it starts after the pilot
-switches the armed vehicle INTO GUIDED, once every precondition holds (armed, GUIDED, EKF position, fresh
-telemetry / AI), and stops on a switch out of GUIDED or any automatic safety stop; see guided_supervisor.py.
-There are no manual operator commands (no AUTHORIZE, no DISABLE, no control file). Stopping this process
-(SIGTERM / SIGINT / --seconds elapsed) is not a flight control: an ACTIVE bridge first sends 1 s of explicit zero.
-Usage: python3 guided_bridge_sim.py RUN_DIR PREFIX [--transport relay-udp] [--seconds 600]
-"""
+# Simulator (SITL) entry point, not used on the drone.
+# Kept only because guided_bridge_uart.py imports Tail and serial_forwarder_check from here.
 
 import argparse
 import json
@@ -36,14 +13,13 @@ HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parent
 sys.path[:0] = [str(HERE), str(PROJECT / "bridge" / "mavlink"), str(PROJECT / "vision" / "core"), str(PROJECT / "vision")]
 
-from guided_supervisor import STOP_ZERO_S, GuidedControlBridge  # noqa: E402
-from sim_transport import LoopbackTcpTransport  # noqa: E402
+from guided_supervisor import STOP_ZERO_S, GuidedControlBridge
+from sim_transport import LoopbackTcpTransport
 
 SERIAL_PREFIXES = ("/dev/ttyAMA", "/dev/ttyS", "/dev/ttyACM", "/dev/ttyUSB", "/dev/serial", "/dev/ttyTHS")
 
 
 def serial_forwarder_check(proc="/proc"):
-    """Processes on this host that hold a serial device open (pid, cmdline, device). Empty list = none."""
     found = []
     for pdir in Path(proc).glob("[0-9]*"):
         try:
@@ -68,15 +44,13 @@ def make_transport(kind, host, port, local, remote):
     if kind == "loopback-tcp":
         return LoopbackTcpTransport(host, port)
     if kind == "relay-udp":
-        from udp_transport import UdpTransport  # bridge/mavlink/udp_transport.py
-        hp = lambda s: (s.rsplit(":", 1)[0], int(s.rsplit(":", 1)[1]))  # noqa: E731
+        from udp_transport import UdpTransport
+        hp = lambda s: (s.rsplit(":", 1)[0], int(s.rsplit(":", 1)[1]))
         return UdpTransport(local=hp(local), remote=hp(remote))
     raise ValueError(kind)
 
 
 class Tail:
-    """Reads lines appended to a growing file (like `tail -f`); used for follow_shadow.jsonl."""
-
     def __init__(self, path, from_end=True):
         self.path, self.f, self.from_end = Path(path), None, from_end
 

@@ -1,23 +1,5 @@
-"""Shadow bridge (TEST ONLY): real FollowController outputs -> the adapter decision logic, nothing transmitted.
-요약: 테스트용. 단, 여기 있는 command_from_record()는 실제 비행 경로에서도 쓴다 (guided_supervisor가 import).
-
-Used in flight: command_from_record() converts a follow_shadow.jsonl "new" record for
-guided_supervisor.GuidedControlBridge.submit_record(). The ShadowBridge class itself is test only.
-Nothing is transmitted: both adapters use transport.MockTransport (in-memory); this module imports no socket and no
-UdpTransport.
-
-    prod     MavlinkAdapter, NEVER enabled -> every tick must be BLOCK/DISABLED (what the real path does today)
-    whatif   MavlinkAdapter, enabled once at start, fed SYNTHETIC vehicle state every tick (autopilot 1/1 HEARTBEAT
-             armed + GUIDED, EKF_STATUS_REPORT healthy) -> shows what the gate WOULD send while flying. Its frames
-             stay in memory; each is checked with the relay's uplink_filter.check_datagram().
-
-Input = one shadow-log "new" record (follow_shadow.ShadowFollower format), live from the running pipeline's
-follow_shadow.jsonl (read-only tail) or replayed. Conversion keeps the existing semantics:
-    command        FollowCommand(state, reason, fwd, yaw, hold, land, target_id, stage) from record["ctl"]
-    selection      SelectionState from record["input"]["sel_state"]
-    result_t       record["input"]["result_t"] (AI result time, the same clock the FollowController uses)
-A record whose ctl cannot form a valid FollowCommand is submitted as-is (dict): the gate treats it as INVALID_COMMAND.
-"""
+# command_from_record() turns a follow_shadow.jsonl record back into a FollowCommand (used by the supervisor).
+# The ShadowBridge class below is an old test helper, not in the flight path.
 
 import math
 
@@ -35,13 +17,12 @@ FILTER_SRC = ("in-memory", 0)
 
 
 def command_from_record(rec):
-    """(command, selection_state, result_t) exactly as the pipeline produced them."""
     ctl, inp = rec["ctl"], rec["input"]
     try:
         cmd = FollowCommand(FollowState(ctl["state"]), ctl["reason"], float(ctl["fwd"]), float(ctl["yaw"]),
                             bool(ctl["hold"]), bool(ctl["land"]), ctl["target_id"], stage=ctl["stage"])
     except (KeyError, ValueError, TypeError):
-        cmd = dict(ctl)  # malformed -> the gate decides INVALID_COMMAND
+        cmd = dict(ctl)
     try:
         sel = SelectionState(inp["sel_state"])
     except (KeyError, ValueError):
@@ -59,7 +40,7 @@ class ShadowBridge:
         self._parser = mav.MAVLink(None)
         self._parser.robust_parsing = True
         self._feed_vehicle()
-        self.whatif.tick(now)  # learn the synthetic vehicle state, then enable (operator action in real use)
+        self.whatif.tick(now)
         self.whatif.enable(now)
         self.last = None
         self.filter_failures = 0
@@ -76,12 +57,10 @@ class ShadowBridge:
         self.whatif_tr.feed(self._pack(self._veh.ekf_status_report_encode(EKF_GOOD, 0.05, 0.05, 0.05, 0.05, 0.0)))
 
     def submit(self, rec):
-        """Live / log path: a shadow-log record (values rounded by follow_shadow.command_record)."""
         cmd, sel, result_t = command_from_record(rec)
         return self.submit_command(cmd, sel, result_t, rec)
 
     def submit_command(self, cmd, sel, result_t, rec):
-        """Direct path: the FollowCommand object itself (no log rounding); rec is kept for logging only."""
         self.last = rec
         new_prod = self.prod.submit(cmd, result_t, sel)
         new_whatif = self.whatif.submit(cmd, result_t, sel)

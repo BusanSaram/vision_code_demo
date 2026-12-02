@@ -1,12 +1,4 @@
-"""FollowInput <-> JSON dict conversion (the "input" field of a follow_shadow.jsonl "new" record).
-요약: 컨트롤러 입력(FollowInput)을 로그용 JSON으로 바꾸고, 다시 되돌리는 함수 두 개.
-
-Used by follow_shadow.py (live) and diagnostics/follow_shadow_replay.py (offline replay).
-follow_shadow feeds the controller the input AFTER this round trip, so the logged
-input is exactly what the controller saw and a replay reproduces every decision.
-Pixel values are kept to 0.1 px and confidences to 3 decimals (keeps the log small);
-timestamps are kept at full float precision.
-"""
+# Converts the controller input to and from the JSON record format.
 
 import numpy as np
 
@@ -19,7 +11,6 @@ def _round(value, digits):
 
 
 def input_to_record(inp: FollowInput) -> dict:
-    """FollowInput -> JSON-ready dict (short keys: result_t, sel_state, meas_id, kp, others ...)."""
     return {
         "now": float(inp.now),
         "result_t": None if inp.result_timestamp is None else float(inp.result_timestamp),
@@ -35,7 +26,6 @@ def input_to_record(inp: FollowInput) -> dict:
 
 
 def input_from_record(rec: dict) -> FollowInput:
-    """Inverse of input_to_record()."""
     return FollowInput(
         now=rec["now"], result_timestamp=rec["result_t"], selection_state=SelectionState(rec["sel_state"]),
         target_id=rec["target_id"], usable=rec["usable"], target_observed=rec["observed"],
